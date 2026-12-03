@@ -24,17 +24,62 @@ import {
     FaImage,
     FaCloudArrowUp,
     FaWandMagicSparkles,
-    FaBagShopping
+    FaBagShopping,
+    FaUser,
+    FaComments
 } from "react-icons/fa6";
-import { Shop } from "./types";
+import { Shop, ShopkeeperDialogue } from "./types";
 import { useStoryData } from "./store";
-import { SHOP_SCENARIOS, SHOP_SCENARIO_LABELS, LEGACY_THEMES, getRandomScenarioText } from "./constants";
+import {
+    SHOP_SCENARIOS,
+    SHOP_SCENARIO_LABELS,
+    LEGACY_THEMES,
+    DEFAULT_SHOPKEEPER_DIALOGUE,
+    getRandomScenarioText,
+    resolveScenarioKey
+} from "./constants";
 import { downloadFileFromString } from "../../utils";
 import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, openGlobalImageViewer } from "./ImageCropper";
+import { StorySelect, ThemeSwatchPicker } from "./StoryDropdown";
 
 const META_ID = "com.yourname.character-sheet-extension/metadata";
 const CURR_ID = "com.yourname.character-sheet-extension/currency";
+const INV_ID = "com.yourname.character-sheet-extension/inventory";
 export const ACTIVE_SHOP_STORAGE_KEY = "eu.armindo.embers/active-shop-id";
+
+type DialogueMoodKey = keyof ShopkeeperDialogue;
+
+const DIALOGUE_MOOD_TABS: Array<{ key: DialogueMoodKey; label: string; placeholder: string }> = [
+    { key: "idle", label: "閒置招呼", placeholder: "例如：隨便看看，剛進了一批好貨。" },
+    { key: "buy", label: "購買成交", placeholder: "例如：好眼光，這件交給你準沒錯！" },
+    { key: "sell", label: "收購物品", placeholder: "例如：成色不錯，這價錢我收下了。" },
+    { key: "broke", label: "金幣不足", placeholder: "例如：手頭有點緊啊，湊齊金幣再來吧。" }
+];
+
+const PRICE_MULTIPLIER_OPTIONS = [
+    { value: "0.5", label: "半價 x0.5" },
+    { value: "0.8", label: "折扣 x0.8" },
+    { value: "1", label: "原價 x1.0" },
+    { value: "1.5", label: "漲價 x1.5" },
+    { value: "2", label: "黑店 x2.0" }
+];
+
+const PRICE_MULTIPLIER_SHORT_OPTIONS = [
+    { value: "0.5", label: "x0.5" },
+    { value: "0.8", label: "x0.8" },
+    { value: "1", label: "x1.0" },
+    { value: "1.5", label: "x1.5" },
+    { value: "2", label: "x2.0" }
+];
+
+const BUYBACK_MULTIPLIER_OPTIONS = [
+    { value: "0", label: "不收購" },
+    { value: "0.25", label: "低價 x0.25" },
+    { value: "0.5", label: "半價 x0.5" },
+    { value: "0.75", label: "七五折 x0.75" },
+    { value: "0.8", label: "八折 x0.8" },
+    { value: "1", label: "原價 x1.0" }
+];
 
 function playClickSound() {
     try {
@@ -99,7 +144,40 @@ const INVENTORY_CATEGORIES = [
     { id: "other", name: "備用格", weight: 0 }
 ];
 
-// Export numeric input component for LootTab compatibility
+function readValidTokenInventory(token: any): any[] {
+    const meta = (token.metadata?.[META_ID] as any) || {};
+    const fallbackData = (meta.inventory as any[]) || [];
+    const currentData = (token.metadata?.[INV_ID] as any[]) || [];
+    const mergedMap = new Map<string, any>();
+
+    if (Array.isArray(fallbackData)) {
+        fallbackData.forEach(x => {
+            if (x && x.id) mergedMap.set(x.id, x);
+        });
+    }
+    if (Array.isArray(currentData)) {
+        currentData.forEach(x => {
+            if (x && x.id) mergedMap.set(x.id, { ...(mergedMap.get(x.id) || {}), ...x });
+        });
+    }
+    for (const key in token.metadata || {}) {
+        if (key.startsWith(`${INV_ID}_`)) {
+            const data = token.metadata[key] as any;
+            if (data && data.id) {
+                mergedMap.set(data.id, { ...(mergedMap.get(data.id) || {}), ...data });
+            }
+        }
+    }
+    return Array.from(mergedMap.values()).filter(
+        item =>
+            item &&
+            typeof item.name === "string" &&
+            item.name.trim().length > 0 &&
+            (item.quantity === undefined || Number(item.quantity) > 0)
+    );
+}
+
+// Export numeric input component for backward compatibility
 export const NumberInputBlock = ({ label, value, onChange, min = 0, step = 1, isInteger = false, disabled = false }: any) => {
     const [localVal, setLocalVal] = useState(value.toString());
     useEffect(() => { setLocalVal(value.toString()); }, [value]);
@@ -150,21 +228,22 @@ export function pickShopScenarioSentence(shop?: Shop | null): string {
 
 export default function ShopTab() {
     const { shops, logs, isGM, saveShops } = useStoryData();
-    const [shopModalOpen, setShopModalOpen] = useState(false);
-    const [editTab, setEditTab] = useState<"basic" | "background" | "scenarios">("basic");
+    const [shopEditorOpen, setShopEditorOpen] = useState(false);
+    const [editTab, setEditTab] = useState<"basic" | "background" | "keeper" | "scenarios">("basic");
+    const [keeperMoodTab, setKeeperMoodTab] = useState<DialogueMoodKey>("idle");
+    const [newDialogueLine, setNewDialogueLine] = useState("");
     const [logModalOpen, setLogModalOpen] = useState(false);
     const [editingShop, setEditingShop] = useState<Shop | null>(null);
     const [formShop, setFormShop] = useState<Partial<Shop>>({});
     const [newScenarioInput, setNewScenarioInput] = useState("");
     const [activeTokenId, setActiveTokenId] = useState<string | null>(null);
-    const [activeTokenName, setActiveTokenName] = useState<string>("請點選角色");
     const [activeTokenGold, setActiveTokenGold] = useState<number | null>(null);
     const [activeTokenWeight, setActiveTokenWeight] = useState<{ current: number; max: number } | null>(null);
     const [toastMsg, setToastMsg] = useState<{ text: string; type: "success" | "error" } | null>(null);
-    const [activeScenarioText, setActiveScenarioText] = useState("正在四處張望...");
     const [confirmDeleteShop, setConfirmDeleteShop] = useState<string | null>(null);
 
     const bgFileInputRef = useRef<HTMLInputElement | null>(null);
+    const keeperAvatarInputRef = useRef<HTMLInputElement | null>(null);
 
     const fetchTokenData = async (tokenId: string) => {
         const items = await OBR.scene.items.getItems([tokenId]);
@@ -181,9 +260,8 @@ export default function ShopTab() {
                 (currency.pp * 10)
             );
 
-            const rawInv = token.metadata["com.yourname.character-sheet-extension/inventory"] || meta.inventory || [];
-            const inventory = Array.isArray(rawInv) ? rawInv : [];
-            const itemsWeight = inventory.reduce((acc: number, i: any) => acc + ((i.weight || 0) * (i.quantity || 0)), 0);
+            const inventory = readValidTokenInventory(token);
+            const itemsWeight = inventory.reduce((acc: number, i: any) => acc + ((Number(i.weight) || 0) * (Number(i.quantity) || 0)), 0);
             const activeContainersWeight = INVENTORY_CATEGORIES.reduce(
                 (acc, cat) => (inventory.some((i: any) => i.category === cat.id) ? acc + cat.weight : acc),
                 0
@@ -208,7 +286,6 @@ export default function ShopTab() {
             const safeSelection = selection || [];
             if (safeSelection.length !== 1) {
                 setActiveTokenId(null);
-                setActiveTokenName("請點選角色");
                 setActiveTokenGold(null);
                 setActiveTokenWeight(null);
                 return;
@@ -216,7 +293,6 @@ export default function ShopTab() {
             const items = await OBR.scene.items.getItems([safeSelection[0]]);
             if (items.length > 0) {
                 setActiveTokenId(items[0].id);
-                setActiveTokenName((items[0] as any).text?.plainText || items[0].name || "未命名");
                 fetchTokenData(items[0].id);
             }
         };
@@ -238,15 +314,14 @@ export default function ShopTab() {
 
     const openCentralShopModal = async (shop: Shop) => {
         playShopEnterSound();
-        setActiveScenarioText(pickShopScenarioSentence(shop));
         localStorage.setItem(ACTIVE_SHOP_STORAGE_KEY, shop.id);
 
         const [viewWidth, viewHeight] = await Promise.all([
             OBR.viewport.getWidth(),
             OBR.viewport.getHeight()
         ]);
-        const modalWidth = Math.min(960, Math.max(580, Math.floor(viewWidth * 0.88)));
-        const modalHeight = Math.min(680, Math.max(420, Math.floor(viewHeight * 0.86)));
+        const modalWidth = Math.min(960, Math.max(600, Math.floor(viewWidth * 0.88)));
+        const modalHeight = Math.min(680, Math.max(440, Math.floor(viewHeight * 0.86)));
 
         await OBR.modal.open({
             id: "eu.armindo.embers/shop-modal",
@@ -257,14 +332,30 @@ export default function ShopTab() {
         });
     };
 
+    const sanitizeDialogue = (raw?: ShopkeeperDialogue): ShopkeeperDialogue | undefined => {
+        if (!raw) return undefined;
+        const clean = (arr?: string[]) => (arr || []).map(s => s.trim()).filter(Boolean);
+        const idle = clean(raw.idle);
+        const buy = clean(raw.buy);
+        const sell = clean(raw.sell);
+        const broke = clean(raw.broke);
+        if (idle.length === 0 && buy.length === 0 && sell.length === 0 && broke.length === 0) {
+            return undefined;
+        }
+        return { idle, buy, sell, broke };
+    };
+
     const handleSaveShop = () => {
         playClickSound();
         const newShop: Shop = {
             id: editingShop?.id || Date.now().toString(36),
-            name: formShop.name || "未命名商店",
+            name: formShop.name?.trim() || "未命名商店",
             description: formShop.description || "",
-            scenarioKey: formShop.scenarioKey || "tavern",
+            scenarioKey: resolveScenarioKey("shop", formShop.scenarioKey),
             customScenarios: (formShop.customScenarios || []).filter(s => s.trim() !== ""),
+            shopkeeperName: formShop.shopkeeperName?.trim() || "",
+            shopkeeperAvatarUrl: formShop.shopkeeperAvatarUrl || "",
+            shopkeeperDialogue: sanitizeDialogue(formShop.shopkeeperDialogue),
             themeId: formShop.themeId || "panel",
             backgroundImageUrl: formShop.backgroundImageUrl || "",
             imageCrop: formShop.imageCrop || { ...DEFAULT_IMAGE_CROP },
@@ -276,7 +367,7 @@ export default function ShopTab() {
             createdAt: editingShop?.createdAt || Date.now()
         };
         saveShops(editingShop ? shops.map(s => (s.id === editingShop.id ? newShop : s)) : [...shops, newShop]);
-        setShopModalOpen(false);
+        setShopEditorOpen(false);
     };
 
     const handlePickOBRBackground = async () => {
@@ -311,6 +402,74 @@ export default function ShopTab() {
         }
     };
 
+    const handlePickOBRKeeperAvatar = async () => {
+        try {
+            const assets = await OBR.assets.downloadImages(false);
+            if (assets && assets.length > 0 && assets[0].image?.url) {
+                setFormShop(prev => ({
+                    ...prev,
+                    shopkeeperAvatarUrl: assets[0].image.url
+                }));
+            }
+        } catch (e) {
+            console.warn("Failed to pick shopkeeper avatar", e);
+        }
+    };
+
+    const handleLocalKeeperAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+            const compressed = await compressImageFile(file, 260, 0.82);
+            setFormShop(prev => ({
+                ...prev,
+                shopkeeperAvatarUrl: compressed
+            }));
+        } catch (err) {
+            console.error("Failed to compress shopkeeper avatar", err);
+        } finally {
+            e.target.value = "";
+        }
+    };
+
+    const handleAddKeeperDialogueLine = () => {
+        if (!newDialogueLine.trim()) return;
+        playClickSound();
+        setFormShop(prev => {
+            const currentDialog = prev.shopkeeperDialogue || {};
+            const currentList = currentDialog[keeperMoodTab] || [];
+            return {
+                ...prev,
+                shopkeeperDialogue: {
+                    ...currentDialog,
+                    [keeperMoodTab]: [...currentList, newDialogueLine.trim()]
+                }
+            };
+        });
+        setNewDialogueLine("");
+    };
+
+    const handleImportDefaultKeeperDialogue = () => {
+        playClickSound();
+        const presets = DEFAULT_SHOPKEEPER_DIALOGUE[keeperMoodTab] || [];
+        setFormShop(prev => {
+            const currentDialog = prev.shopkeeperDialogue || {};
+            const currentList = currentDialog[keeperMoodTab] || [];
+            const existing = new Set(currentList);
+            const merged = [...currentList];
+            presets.forEach(line => {
+                if (!existing.has(line)) merged.push(line);
+            });
+            return {
+                ...prev,
+                shopkeeperDialogue: {
+                    ...currentDialog,
+                    [keeperMoodTab]: merged
+                }
+            };
+        });
+    };
+
     const handleAddScenarioSentence = () => {
         if (!newScenarioInput.trim()) return;
         playClickSound();
@@ -323,7 +482,7 @@ export default function ShopTab() {
 
     const handleImportPresetScenarios = () => {
         playClickSound();
-        const key = formShop.scenarioKey || "tavern";
+        const key = resolveScenarioKey("shop", formShop.scenarioKey);
         const presets = SHOP_SCENARIOS[key] || [];
         const existing = new Set(formShop.customScenarios || []);
         const merged = [...(formShop.customScenarios || [])];
@@ -333,7 +492,6 @@ export default function ShopTab() {
         setFormShop(prev => ({ ...prev, customScenarios: merged }));
     };
 
-    // Show only icon for players; show icon and multiplier text for GM
     const getMultiplierBadge = (mult: number) => {
         if (mult <= 0.5) {
             return (
@@ -399,7 +557,45 @@ export default function ShopTab() {
         e.target.value = "";
     };
 
+    const openEditorForShop = (shop?: Shop) => {
+        playClickSound();
+        setEditTab("basic");
+        setKeeperMoodTab("idle");
+        setNewDialogueLine("");
+        setNewScenarioInput("");
+        if (shop) {
+            setEditingShop(shop);
+            setFormShop({
+                ...shop,
+                scenarioKey: resolveScenarioKey("shop", shop.scenarioKey),
+                customScenarios: shop.customScenarios || [],
+                shopkeeperDialogue: shop.shopkeeperDialogue || {}
+            });
+        } else {
+            setEditingShop(null);
+            setFormShop({
+                isVisible: true,
+                priceMultiplier: 1,
+                buybackMultiplier: 1,
+                scenarioKey: "tavern",
+                customScenarios: [],
+                shopkeeperName: "",
+                shopkeeperAvatarUrl: "",
+                shopkeeperDialogue: {},
+                themeId: "panel",
+                backgroundImageUrl: "",
+                items: []
+            });
+        }
+        setShopEditorOpen(true);
+    };
+
     const visibleShops = isGM ? shops : shops.filter(s => s.isVisible);
+
+    const scenarioSelectOptions = Object.entries(SHOP_SCENARIO_LABELS).map(([k, v]) => ({
+        value: k,
+        label: `預設分類：${v}`
+    }));
 
     let weightColor = "text-emerald-400 border-emerald-500/20 bg-emerald-500/10";
     if (activeTokenWeight) {
@@ -410,6 +606,10 @@ export default function ShopTab() {
         }
     }
 
+    const activeMoodConfig =
+        DIALOGUE_MOOD_TABS.find(t => t.key === keeperMoodTab) || DIALOGUE_MOOD_TABS[0];
+    const currentMoodLines = formShop.shopkeeperDialogue?.[keeperMoodTab] || [];
+
     return (
         <div className="relative px-1 pb-4">
             <input
@@ -418,6 +618,13 @@ export default function ShopTab() {
                 accept="image/*"
                 className="hidden"
                 onChange={handleLocalBgUpload}
+            />
+            <input
+                ref={keeperAvatarInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleLocalKeeperAvatarUpload}
             />
 
             {toastMsg && (
@@ -431,14 +638,6 @@ export default function ShopTab() {
                     {toastMsg.type === "success" ? <FaCircleCheck /> : <FaCircleExclamation />} {toastMsg.text}
                 </div>
             )}
-
-            {/* Selected Character & Scenario Banner */}
-            <div className="flex items-center gap-2 p-2.5 mb-2.5 bg-transparent border-b border-panel-inactive">
-                <span className="text-base font-black truncate flex-1">
-                    <span className="text-[#9c81d8] mr-2">{activeTokenName}</span>
-                    <span className="text-xs text-gray-400 font-bold">{activeScenarioText}</span>
-                </span>
-            </div>
 
             {/* Top Action Bar */}
             <div className="flex items-center justify-between mb-4">
@@ -483,23 +682,7 @@ export default function ShopTab() {
                             </button>
                             <div className="w-px h-3 bg-gray-600 mx-0.5"></div>
                             <button
-                                onClick={() => {
-                                    setEditingShop(null);
-                                    setEditTab("basic");
-                                    setFormShop({
-                                        isVisible: true,
-                                        priceMultiplier: 1,
-                                        buybackMultiplier: 1,
-                                        scenarioKey: "tavern",
-                                        customScenarios: [],
-                                        themeId: "panel",
-                                        backgroundImageUrl: "",
-                                        items: []
-                                    });
-                                    setNewScenarioInput("");
-                                    setShopModalOpen(true);
-                                    playClickSound();
-                                }}
+                                onClick={() => openEditorForShop()}
                                 className="p-2 text-white hover:text-panel-active transition-colors outline-none"
                                 title="新增商店"
                             >
@@ -531,7 +714,6 @@ export default function ShopTab() {
                                 !shop.isVisible ? "opacity-80" : ""
                             }`}
                         >
-                            {/* Brighter Background Image Header */}
                             {shop.backgroundImageUrl && (
                                 <div
                                     onClick={() => openGlobalImageViewer(shop.backgroundImageUrl!, shop.name)}
@@ -584,7 +766,6 @@ export default function ShopTab() {
                                 )}
 
                                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-current/10 mt-0.5">
-                                    {/* Stacked icon metrics to save horizontal space */}
                                     <div className="flex flex-col gap-0.5 text-[11px] font-bold opacity-85 shrink-0">
                                         <span
                                             title={`商品數量：${visibleItemCount}`}
@@ -612,26 +793,25 @@ export default function ShopTab() {
 
                                     <div className="flex items-center gap-1.5 shrink-0">
                                         {isGM && (
-                                            <div className="flex items-center gap-0.5 bg-black/25 text-white rounded-full px-2 py-1 shrink-0">
-                                                <select
-                                                    value={shop.priceMultiplier}
-                                                    onChange={(e) =>
+                                            <div className="flex items-center gap-0.5 bg-black/25 text-white rounded-full px-1.5 py-0.5 shrink-0">
+                                                <StorySelect
+                                                    value={String(shop.priceMultiplier || 1)}
+                                                    options={PRICE_MULTIPLIER_SHORT_OPTIONS}
+                                                    onChange={(val) =>
                                                         saveShops(
                                                             shops.map(s =>
                                                                 s.id === shop.id
-                                                                    ? { ...s, priceMultiplier: Number(e.target.value) }
+                                                                    ? { ...s, priceMultiplier: Number(val) }
                                                                     : s
                                                             )
                                                         )
                                                     }
-                                                    className="bg-transparent text-white text-[11px] font-bold outline-none cursor-pointer pr-0.5"
-                                                >
-                                                    <option value={0.5} className="bg-panel-base">x0.5</option>
-                                                    <option value={0.8} className="bg-panel-base">x0.8</option>
-                                                    <option value={1} className="bg-panel-base">x1.0</option>
-                                                    <option value={1.5} className="bg-panel-base">x1.5</option>
-                                                    <option value={2} className="bg-panel-base">x2.0</option>
-                                                </select>
+                                                    variant="ghost"
+                                                    fullWidth={false}
+                                                    minMenuWidth={92}
+                                                    alignRight={true}
+                                                    className="!px-1.5 !py-0.5 !text-[11px] !text-white"
+                                                />
                                                 <button
                                                     onClick={() =>
                                                         saveShops(
@@ -648,17 +828,7 @@ export default function ShopTab() {
                                                     {shop.isVisible ? <FaEye className="w-3.5 h-3.5" /> : <FaEyeSlash className="w-3.5 h-3.5" />}
                                                 </button>
                                                 <button
-                                                    onClick={() => {
-                                                        setEditingShop(shop);
-                                                        setEditTab("basic");
-                                                        setFormShop({
-                                                            ...shop,
-                                                            customScenarios: shop.customScenarios || []
-                                                        });
-                                                        setNewScenarioInput("");
-                                                        setShopModalOpen(true);
-                                                        playClickSound();
-                                                    }}
+                                                    onClick={() => openEditorForShop(shop)}
                                                     title="編輯商店設定"
                                                     className="p-1 text-gray-300 hover:text-white outline-none"
                                                 >
@@ -707,7 +877,7 @@ export default function ShopTab() {
                 <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
                     <div className="w-full max-w-[400px] h-[80vh] flex flex-col shadow-2xl rounded-2xl bg-panel-content p-5 border border-panel-inactive">
                         <h3 className="font-bold text-white mb-4">交易日誌</h3>
-                        <div className="flex-1 overflow-y-auto no-scrollbar flex flex-col gap-2">
+                        <div className="flex-1 overflow-y-auto editor-scrollbar flex flex-col gap-2 pr-0.5">
                             {logs.length === 0 ? (
                                 <p className="text-xs text-gray-500 text-center mt-10">尚無紀錄</p>
                             ) : (
@@ -734,148 +904,128 @@ export default function ShopTab() {
                 </div>
             )}
 
-            {/* 3-Tab Create / Edit Shop Modal */}
-            {shopModalOpen && (
-                <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-in fade-in">
-                    <div className="w-full max-w-[400px] flex flex-col shadow-2xl rounded-2xl bg-panel-content p-5 border border-panel-inactive overflow-hidden">
-                        <div className="flex justify-between items-center mb-3 shrink-0">
-                            <h3 className="font-bold text-white text-base">
-                                {editingShop ? "編輯商店設定" : "新增商店"}
-                            </h3>
-                            <button
-                                onClick={() => setShopModalOpen(false)}
-                                className="text-gray-400 hover:text-white outline-none"
-                            >
-                                <FaXmark className="w-4 h-4" />
-                            </button>
-                        </div>
+            {/* Full-Panel Sidebar Shop Editor matching SplashScreen style */}
+            {isGM && shopEditorOpen && (
+                <div className="fixed inset-0 z-[160] flex flex-col p-3.5 bg-panel-base text-white box-border overflow-hidden animate-in fade-in duration-150">
+                    <div className="flex items-center justify-between mb-2.5 shrink-0">
+                        <h3 className="text-base font-bold text-white">
+                            {editingShop ? "編輯商店設定" : "新增商店"}
+                        </h3>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setShopEditorOpen(false);
+                            }}
+                            className="p-1 text-gray-400 hover:text-white outline-none"
+                        >
+                            <FaXmark className="w-4 h-4" />
+                        </button>
+                    </div>
 
-                        {/* 3-Tab Pill Switcher */}
-                        <div className="flex bg-panel-base/90 rounded-2xl p-1.5 mb-4 shadow-inner shrink-0">
+                    {/* Compact 4-Tab Switcher */}
+                    <div className="grid grid-cols-4 gap-1 bg-panel-content p-1 rounded-2xl mb-3 shadow-inner shrink-0">
+                        {(
+                            [
+                                { id: "basic", label: "基本" },
+                                { id: "background", label: "背景" },
+                                { id: "keeper", label: "店主" },
+                                { id: "scenarios", label: "情境" }
+                            ] as const
+                        ).map(t => (
                             <button
+                                key={t.id}
                                 type="button"
                                 onClick={() => {
                                     playClickSound();
-                                    setEditTab("basic");
+                                    setEditTab(t.id);
                                 }}
-                                className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
-                                    editTab === "basic"
+                                className={`py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
+                                    editTab === t.id
                                         ? "bg-panel-inactive text-[#bb99ff] shadow-sm border-white/10"
                                         : "text-gray-400 hover:text-gray-200 border-transparent"
                                 }`}
                             >
-                                基本資訊
+                                {t.label}
                             </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    playClickSound();
-                                    setEditTab("background");
-                                }}
-                                className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
-                                    editTab === "background"
-                                        ? "bg-panel-inactive text-[#bb99ff] shadow-sm border-white/10"
-                                        : "text-gray-400 hover:text-gray-200 border-transparent"
-                                }`}
-                            >
-                                氛圍背景
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    playClickSound();
-                                    setEditTab("scenarios");
-                                }}
-                                className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
-                                    editTab === "scenarios"
-                                        ? "bg-panel-inactive text-[#bb99ff] shadow-sm border-white/10"
-                                        : "text-gray-400 hover:text-gray-200 border-transparent"
-                                }`}
-                            >
-                                情境句子
-                            </button>
-                        </div>
+                        ))}
+                    </div>
 
-                        {/* Tab 1: Basic Info */}
+                    {/* Scrollable Tab Body */}
+                    <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar pr-0.5 flex flex-col gap-3 pb-2">
                         {editTab === "basic" && (
-                            <div className="flex flex-col gap-3 animate-in fade-in">
-                                <input
-                                    autoFocus
-                                    type="text"
-                                    value={formShop.name || ""}
-                                    onChange={(e) => setFormShop({ ...formShop, name: e.target.value })}
-                                    placeholder="商店名稱，例如：石山客棧"
-                                    className="w-full bg-panel-base text-white text-sm font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active shadow-inner"
-                                />
-                                <textarea
-                                    value={formShop.description || ""}
-                                    onChange={(e) => setFormShop({ ...formShop, description: e.target.value })}
-                                    placeholder="商店簡述與店主招呼語..."
-                                    className="w-full h-24 bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none resize-none overflow-y-auto editor-scrollbar shadow-inner border border-transparent focus:border-panel-active leading-relaxed"
-                                />
+                            <>
+                                <div className="flex flex-col gap-1">
+                                    <span className="text-[11px] font-bold text-gray-400 ml-1">商店名稱</span>
+                                    <input
+                                        autoFocus
+                                        type="text"
+                                        value={formShop.name || ""}
+                                        onChange={(e) => setFormShop({ ...formShop, name: e.target.value })}
+                                        placeholder="例如：石山客棧"
+                                        className="w-full bg-panel-content text-white text-sm font-bold rounded-xl px-3 py-2 outline-none border border-panel-inactive/60 focus:border-panel-active shadow-inner"
+                                    />
+                                </div>
 
                                 <div className="flex flex-col gap-1">
-                                    <span className="text-[11px] font-bold text-gray-400">介面主題風格</span>
-                                    <select
+                                    <span className="text-[11px] font-bold text-gray-400 ml-1">商店簡述</span>
+                                    <textarea
+                                        value={formShop.description || ""}
+                                        onChange={(e) => setFormShop({ ...formShop, description: e.target.value })}
+                                        placeholder="輸入店鋪氛圍與環境簡介..."
+                                        className="w-full h-24 bg-panel-content text-gray-200 text-xs rounded-xl p-3 outline-none resize-none editor-scrollbar border border-panel-inactive/60 focus:border-panel-active shadow-inner leading-relaxed"
+                                    />
+                                </div>
+
+                                <div className="flex flex-col gap-1">
+                                    <span className="text-[11px] font-bold text-gray-400 ml-1">介面主題風格</span>
+                                    <ThemeSwatchPicker
                                         value={formShop.themeId || "panel"}
-                                        onChange={(e) => setFormShop({ ...formShop, themeId: e.target.value })}
-                                        className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                                    >
-                                        {Object.entries(LEGACY_THEMES).map(([k, v]) => (
-                                            <option key={k} value={k}>
-                                                {v.label}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        defaultThemeId="panel"
+                                        onChange={(themeId) => setFormShop({ ...formShop, themeId })}
+                                    />
                                 </div>
 
                                 <div className="grid grid-cols-2 gap-2.5">
                                     <div className="flex flex-col gap-1">
-                                        <span className="text-[11px] font-bold text-gray-400">販售物價倍率</span>
-                                        <select
-                                            value={formShop.priceMultiplier || 1}
-                                            onChange={(e) =>
-                                                setFormShop({ ...formShop, priceMultiplier: Number(e.target.value) })
+                                        <span className="text-[11px] font-bold text-gray-400 ml-1">販售物價倍率</span>
+                                        <StorySelect
+                                            value={String(formShop.priceMultiplier || 1)}
+                                            options={PRICE_MULTIPLIER_OPTIONS}
+                                            onChange={(val) =>
+                                                setFormShop({ ...formShop, priceMultiplier: Number(val) })
                                             }
-                                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                                        >
-                                            <option value={0.5}>半價 x0.5</option>
-                                            <option value={0.8}>折扣 x0.8</option>
-                                            <option value={1}>原價 x1.0</option>
-                                            <option value={1.5}>漲價 x1.5</option>
-                                            <option value={2}>黑店 x2.0</option>
-                                        </select>
+                                            minMenuWidth={130}
+                                        />
                                     </div>
 
                                     <div className="flex flex-col gap-1">
-                                        <span className="text-[11px] font-bold text-amber-400">收購物品倍率</span>
-                                        <select
-                                            value={formShop.buybackMultiplier ?? 1}
-                                            onChange={(e) =>
+                                        <span className="text-[11px] font-bold text-amber-400 ml-1">收購物品倍率</span>
+                                        <StorySelect
+                                            value={String(formShop.buybackMultiplier ?? 1)}
+                                            options={BUYBACK_MULTIPLIER_OPTIONS}
+                                            onChange={(val) =>
                                                 setFormShop({
                                                     ...formShop,
-                                                    buybackMultiplier: Math.min(1, Math.max(0, Number(e.target.value)))
+                                                    buybackMultiplier: Math.min(1, Math.max(0, Number(val)))
                                                 })
                                             }
-                                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                                        >
-                                            <option value={0}>不收購</option>
-                                            <option value={0.25}>低價 x0.25</option>
-                                            <option value={0.5}>半價 x0.5</option>
-                                            <option value={0.75}>七五折 x0.75</option>
-                                            <option value={0.8}>八折 x0.8</option>
-                                            <option value={1}>原價 x1.0</option>
-                                        </select>
+                                            minMenuWidth={130}
+                                            alignRight={true}
+                                        />
                                     </div>
                                 </div>
 
                                 <button
                                     type="button"
-                                    onClick={() => setFormShop({ ...formShop, isVisible: !formShop.isVisible })}
-                                    className={`w-full h-10 mt-1 rounded-xl text-xs font-bold outline-none border flex items-center justify-center gap-1.5 transition-colors ${
+                                    onClick={() => {
+                                        playClickSound();
+                                        setFormShop({ ...formShop, isVisible: !formShop.isVisible });
+                                    }}
+                                    className={`w-full h-10 rounded-xl text-xs font-bold outline-none border flex items-center justify-center gap-1.5 transition-colors ${
                                         formShop.isVisible
-                                            ? "bg-panel-active/20 border-panel-active text-panel-active"
-                                            : "bg-panel-base border-transparent text-gray-400 hover:text-white"
+                                            ? "bg-panel-active/20 border-panel-active text-[#d8b4fe]"
+                                            : "bg-panel-content border-panel-inactive/60 text-gray-400 hover:text-white"
                                     }`}
                                 >
                                     {formShop.isVisible ? (
@@ -888,24 +1038,23 @@ export default function ShopTab() {
                                         </>
                                     )}
                                 </button>
-                            </div>
+                            </>
                         )}
 
-                        {/* Tab 2: Atmosphere Background */}
                         {editTab === "background" && (
-                            <div className="flex flex-col gap-3 animate-in fade-in">
+                            <>
                                 <div className="flex items-center gap-2">
                                     <button
                                         type="button"
                                         onClick={handlePickOBRBackground}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-content hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
                                     >
                                         <FaCloudArrowUp className="w-4 h-4 text-panel-active" /> 圖庫選圖
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => bgFileInputRef.current?.click()}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-content hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
                                     >
                                         <FaImage className="w-4 h-4 text-amber-400" /> 本機上傳
                                     </button>
@@ -919,7 +1068,7 @@ export default function ShopTab() {
                                                     imageCrop: { ...DEFAULT_IMAGE_CROP }
                                                 })
                                             }
-                                            className="px-3 py-2.5 rounded-xl bg-panel-base text-xs font-bold text-red-400 hover:text-red-300 outline-none border border-panel-inactive"
+                                            className="px-3 py-2.5 rounded-xl bg-panel-content text-xs font-bold text-red-400 hover:text-red-300 outline-none border border-panel-inactive"
                                         >
                                             移除
                                         </button>
@@ -930,39 +1079,200 @@ export default function ShopTab() {
                                     <ImageCropper
                                         src={formShop.backgroundImageUrl}
                                         crop={formShop.imageCrop}
-                                        aspectClassName="h-36"
+                                        aspectClassName="h-48"
                                         onChange={(nextCrop) =>
                                             setFormShop({ ...formShop, imageCrop: nextCrop })
                                         }
                                     />
                                 ) : (
-                                    <div className="w-full h-44 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
+                                    <div className="w-full h-48 rounded-xl bg-panel-content border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
                                         <FaImage className="w-6 h-6 opacity-40" />
                                         <span>尚未設定商店背景圖</span>
                                     </div>
                                 )}
-                            </div>
+                            </>
                         )}
 
-                        {/* Tab 3: Scenario Sentences */}
-                        {editTab === "scenarios" && (
-                            <div className="flex flex-col gap-2.5 animate-in fade-in">
-                                <div className="flex items-center justify-between gap-2 bg-panel-base p-2 rounded-xl border border-panel-inactive">
-                                    <select
-                                        value={formShop.scenarioKey || "tavern"}
-                                        onChange={(e) => setFormShop({ ...formShop, scenarioKey: e.target.value })}
-                                        className="flex-1 bg-transparent text-gray-200 text-xs font-bold outline-none cursor-pointer px-1"
-                                    >
-                                        {Object.entries(SHOP_SCENARIO_LABELS).map(([k, v]) => (
-                                            <option key={k} value={k} className="bg-panel-base">
-                                                預設分類：{v}
-                                            </option>
+                        {editTab === "keeper" && (
+                            <>
+                                {/* Shopkeeper identity card */}
+                                <div className="flex items-center gap-3 p-3 rounded-xl bg-panel-content border border-panel-inactive/60">
+                                    <div className="w-12 h-12 rounded-full bg-panel-base border border-panel-inactive flex items-center justify-center overflow-hidden shrink-0">
+                                        {formShop.shopkeeperAvatarUrl ? (
+                                            <img
+                                                src={formShop.shopkeeperAvatarUrl}
+                                                alt="店主頭像"
+                                                className="w-full h-full object-cover"
+                                            />
+                                        ) : (
+                                            <FaUser className="w-5 h-5 text-gray-500" />
+                                        )}
+                                    </div>
+                                    <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                                        <input
+                                            type="text"
+                                            value={formShop.shopkeeperName || ""}
+                                            onChange={(e) =>
+                                                setFormShop({ ...formShop, shopkeeperName: e.target.value })
+                                            }
+                                            placeholder="店主名稱，留空則不顯示對話窗"
+                                            className="w-full bg-panel-base text-white text-xs font-bold rounded-lg px-2.5 py-1.5 outline-none border border-transparent focus:border-panel-active"
+                                        />
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={handlePickOBRKeeperAvatar}
+                                                className="px-2.5 py-1 rounded-lg bg-panel-base hover:bg-panel-inactive text-[11px] font-bold text-gray-200 outline-none"
+                                            >
+                                                圖庫頭像
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => keeperAvatarInputRef.current?.click()}
+                                                className="px-2.5 py-1 rounded-lg bg-panel-base hover:bg-panel-inactive text-[11px] font-bold text-amber-300 outline-none"
+                                            >
+                                                本機上傳
+                                            </button>
+                                            {formShop.shopkeeperAvatarUrl && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setFormShop({ ...formShop, shopkeeperAvatarUrl: "" })
+                                                    }
+                                                    className="px-2 py-1 rounded-lg text-[11px] font-bold text-rose-400 hover:text-rose-300 outline-none"
+                                                >
+                                                    移除
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* 4 reaction mood tabs */}
+                                <div className="flex flex-col gap-2">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-bold text-gray-400 flex items-center gap-1.5 ml-1">
+                                            <FaComments className="w-3 h-3 text-panel-active" /> 店主對話與反應台詞
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={handleImportDefaultKeeperDialogue}
+                                            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-panel-content hover:bg-panel-active text-[11px] font-bold text-amber-400 hover:text-white outline-none transition-colors"
+                                        >
+                                            <FaWandMagicSparkles className="w-3 h-3" /> 匯入預設
+                                        </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-4 gap-1 bg-panel-content p-1 rounded-xl">
+                                        {DIALOGUE_MOOD_TABS.map(m => (
+                                            <button
+                                                key={m.key}
+                                                type="button"
+                                                onClick={() => {
+                                                    playClickSound();
+                                                    setKeeperMoodTab(m.key);
+                                                }}
+                                                className={`py-1 text-[11px] font-bold rounded-lg transition-colors outline-none ${
+                                                    keeperMoodTab === m.key
+                                                        ? "bg-panel-active text-white"
+                                                        : "text-gray-400 hover:text-gray-200"
+                                                }`}
+                                            >
+                                                {m.label}
+                                            </button>
                                         ))}
-                                    </select>
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5">
+                                        <input
+                                            type="text"
+                                            value={newDialogueLine}
+                                            onChange={(e) => setNewDialogueLine(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === "Enter") {
+                                                    e.preventDefault();
+                                                    handleAddKeeperDialogueLine();
+                                                }
+                                            }}
+                                            placeholder={activeMoodConfig.placeholder}
+                                            className="flex-1 min-w-0 bg-panel-content text-white text-xs rounded-xl px-3 py-2 outline-none border border-panel-inactive/60 focus:border-panel-active"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={handleAddKeeperDialogueLine}
+                                            className="px-3 py-2 rounded-xl bg-panel-active text-white text-xs font-bold outline-none shrink-0"
+                                        >
+                                            新增
+                                        </button>
+                                    </div>
+
+                                    {currentMoodLines.length > 0 ? (
+                                        <div className="flex flex-col gap-1.5">
+                                            {currentMoodLines.map((line, idx) => (
+                                                <div
+                                                    key={idx}
+                                                    className="flex items-center gap-2 bg-panel-content px-3 py-2 rounded-xl border border-panel-inactive/60"
+                                                >
+                                                    <input
+                                                        type="text"
+                                                        value={line}
+                                                        onChange={(e) => {
+                                                            const nextList = [...currentMoodLines];
+                                                            nextList[idx] = e.target.value;
+                                                            setFormShop(prev => ({
+                                                                ...prev,
+                                                                shopkeeperDialogue: {
+                                                                    ...(prev.shopkeeperDialogue || {}),
+                                                                    [keeperMoodTab]: nextList
+                                                                }
+                                                            }));
+                                                        }}
+                                                        className="flex-1 min-w-0 bg-transparent text-xs text-gray-200 outline-none"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const nextList = currentMoodLines.filter((_, i) => i !== idx);
+                                                            setFormShop(prev => ({
+                                                                ...prev,
+                                                                shopkeeperDialogue: {
+                                                                    ...(prev.shopkeeperDialogue || {}),
+                                                                    [keeperMoodTab]: nextList
+                                                                }
+                                                            }));
+                                                        }}
+                                                        className="text-gray-500 hover:text-red-400 outline-none shrink-0"
+                                                    >
+                                                        <FaTrash className="w-3 h-3" />
+                                                    </button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <div className="py-6 px-3 rounded-xl bg-panel-content/50 border border-dashed border-panel-inactive text-center text-xs text-gray-400 font-bold">
+                                            未填寫時將自動使用「{activeMoodConfig.label}」通用台詞。
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+
+                        {editTab === "scenarios" && (
+                            <>
+                                <div className="flex items-center gap-2">
+                                    <div className="flex-1 min-w-0">
+                                        <StorySelect
+                                            value={resolveScenarioKey("shop", formShop.scenarioKey)}
+                                            options={scenarioSelectOptions}
+                                            onChange={(val) =>
+                                                setFormShop({ ...formShop, scenarioKey: val })
+                                            }
+                                        />
+                                    </div>
                                     <button
                                         type="button"
                                         onClick={handleImportPresetScenarios}
-                                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-panel-content hover:bg-panel-active text-xs font-bold text-amber-400 hover:text-white outline-none transition-colors shrink-0"
+                                        className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-panel-content hover:bg-panel-active text-xs font-bold text-amber-400 hover:text-white border border-panel-inactive/60 outline-none transition-colors shrink-0"
                                     >
                                         <FaWandMagicSparkles className="w-3 h-3" /> 匯入範本
                                     </button>
@@ -979,24 +1289,24 @@ export default function ShopTab() {
                                                 handleAddScenarioSentence();
                                             }
                                         }}
-                                        placeholder="新增專屬情境，如：正在吧台旁擦拭酒杯..."
-                                        className="flex-1 bg-panel-base text-white text-xs rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
+                                        placeholder="新增專屬情境，如：正在櫃檯前擦拭酒杯..."
+                                        className="flex-1 min-w-0 bg-panel-content text-white text-xs rounded-xl px-3 py-2 outline-none border border-panel-inactive/60 focus:border-panel-active"
                                     />
                                     <button
                                         type="button"
                                         onClick={handleAddScenarioSentence}
-                                        className="px-3.5 py-2.5 rounded-xl bg-panel-active text-white text-xs font-bold outline-none shrink-0"
+                                        className="px-3.5 py-2 rounded-xl bg-panel-active text-white text-xs font-bold outline-none shrink-0"
                                     >
                                         新增
                                     </button>
                                 </div>
 
                                 {(formShop.customScenarios || []).length > 0 ? (
-                                    <div className="h-44 overflow-y-auto no-scrollbar flex flex-col gap-1.5 pr-0.5">
+                                    <div className="flex flex-col gap-1.5">
                                         {(formShop.customScenarios || []).map((sentence, sIdx) => (
                                             <div
                                                 key={sIdx}
-                                                className="flex items-center gap-2 bg-panel-base px-3 py-2 rounded-xl border border-panel-inactive/60"
+                                                className="flex items-center gap-2 bg-panel-content px-3 py-2 rounded-xl border border-panel-inactive/60"
                                             >
                                                 <input
                                                     type="text"
@@ -1006,7 +1316,7 @@ export default function ShopTab() {
                                                         next[sIdx] = e.target.value;
                                                         setFormShop({ ...formShop, customScenarios: next });
                                                     }}
-                                                    className="flex-1 bg-transparent text-xs text-gray-200 outline-none"
+                                                    className="flex-1 min-w-0 bg-transparent text-xs text-gray-200 outline-none"
                                                 />
                                                 <button
                                                     type="button"
@@ -1016,7 +1326,7 @@ export default function ShopTab() {
                                                         );
                                                         setFormShop({ ...formShop, customScenarios: next });
                                                     }}
-                                                    className="text-gray-500 hover:text-red-400 outline-none"
+                                                    className="text-gray-500 hover:text-red-400 outline-none shrink-0"
                                                 >
                                                     <FaTrash className="w-3 h-3" />
                                                 </button>
@@ -1024,28 +1334,34 @@ export default function ShopTab() {
                                         ))}
                                     </div>
                                 ) : (
-                                    <div className="h-44 rounded-xl bg-panel-base/50 border border-dashed border-panel-inactive flex items-center justify-center p-4 text-center text-xs text-gray-500 font-bold">
-                                        目前無自訂句子，將自動使用預設分類情境句。可於上方輸入新增或點擊匯入範本。
+                                    <div className="py-8 rounded-xl bg-panel-content/50 border border-dashed border-panel-inactive flex items-center justify-center px-4 text-center text-xs text-gray-400 font-bold">
+                                        目前無自訂句子，將自動使用預設分類情境句。
                                     </div>
                                 )}
-                            </div>
+                            </>
                         )}
+                    </div>
 
-                        <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-panel-base shrink-0">
-                            <button
-                                onClick={() => setShopModalOpen(false)}
-                                className="px-4 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
-                            >
-                                取消
-                            </button>
-                            <button
-                                onClick={handleSaveShop}
-                                disabled={!formShop.name}
-                                className="px-5 py-1.5 rounded-full text-xs font-bold bg-panel-active text-white outline-none disabled:opacity-50"
-                            >
-                                儲存商店
-                            </button>
-                        </div>
+                    {/* Pinned Bottom Footer */}
+                    <div className="flex gap-2 pt-3 border-t border-panel-inactive/60 shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setShopEditorOpen(false);
+                            }}
+                            className="flex-1 py-2 rounded-xl text-sm font-bold border border-gray-500 text-gray-300 hover:text-white outline-none transition-colors"
+                        >
+                            取消
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleSaveShop}
+                            disabled={!formShop.name?.trim()}
+                            className="flex-1 py-2 rounded-xl text-sm font-bold bg-panel-active text-white outline-none hover:opacity-90 transition-opacity disabled:opacity-45"
+                        >
+                            儲存商店
+                        </button>
                     </div>
                 </div>
             )}

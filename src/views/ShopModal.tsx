@@ -28,17 +28,20 @@ import {
     FaCaretUp,
     FaSort,
     FaGem,
-    FaScroll
+    FaScroll,
+    FaStar,
+    FaUser
 } from "react-icons/fa6";
-import { Shop, ShopItem } from "../components/StoryManager/types";
+import { Shop, ShopItem, ShopkeeperDialogue } from "../components/StoryManager/types";
 import { useStoryData } from "../components/StoryManager/store";
-import { LEGACY_THEMES } from "../components/StoryManager/constants";
+import { LEGACY_THEMES, DEFAULT_SHOPKEEPER_DIALOGUE } from "../components/StoryManager/constants";
 import {
     compressImageFile,
     pickShopScenarioSentence,
     ACTIVE_SHOP_STORAGE_KEY
 } from "../components/StoryManager/ShopTab";
 import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, LightboxOverlay } from "../components/StoryManager/ImageCropper";
+import { StorySelect, StorySelectOption } from "../components/StoryManager/StoryDropdown";
 import { downloadFileFromString } from "../utils";
 
 const SHOP_EVENT_CHANNEL = "com.yourname.character-sheet-extension/shop-events";
@@ -52,6 +55,7 @@ interface TradeNotice {
 }
 
 type SortMode = "default" | "rarity" | "value" | "weight";
+type KeeperMood = keyof ShopkeeperDialogue;
 
 const RARITY_WEIGHT: Record<string, number> = {
     none: 0,
@@ -62,34 +66,6 @@ const RARITY_WEIGHT: Record<string, number> = {
     legendary: 5,
     artifact: 6
 };
-
-function playClickSound() {
-    try {
-        const audio = new Audio("/click.mp3");
-        audio.volume = 0.15;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
-
-function playItemInspectSound() {
-    try {
-        const audio = new Audio("/quest_check.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
-
-let lastTradeSoundTime = 0;
-function playTradeSound(isSell = false) {
-    const now = Date.now();
-    if (now - lastTradeSoundTime < 250) return;
-    lastTradeSoundTime = now;
-    try {
-        const audio = new Audio(isSell ? "/coin drop.mp3" : "/trade_success.mp3");
-        audio.volume = 0.35;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
 
 const RARITY_COLORS: Record<string, string> = {
     none: "text-white",
@@ -122,15 +98,62 @@ const INVENTORY_CATEGORIES = [
     { id: "other", name: "備用格", weight: 0 }
 ];
 
-// Compact inline stepper with direct text input and fallback on blur
+const BUYBACK_OPTIONS: StorySelectOption[] = [
+    { value: "0", label: "不收購" },
+    { value: "0.25", label: "收購 x0.25" },
+    { value: "0.5", label: "收購 x0.5" },
+    { value: "0.75", label: "收購 x0.75" },
+    { value: "0.8", label: "收購 x0.8" },
+    { value: "1", label: "收購 x1.0" }
+];
+
+function playClickSound() {
+    try {
+        const audio = new Audio("/click.mp3");
+        audio.volume = 0.15;
+        audio.play().catch(() => {});
+    } catch (e) {}
+}
+
+function playItemInspectSound() {
+    try {
+        const audio = new Audio("/quest_check.mp3");
+        audio.volume = 0.3;
+        audio.play().catch(() => {});
+    } catch (e) {}
+}
+
+let lastTradeSoundTime = 0;
+function playTradeSound(isSell = false) {
+    const now = Date.now();
+    if (now - lastTradeSoundTime < 250) return;
+    lastTradeSoundTime = now;
+    try {
+        const audio = new Audio(isSell ? "/coin drop.mp3" : "/trade_success.mp3");
+        audio.volume = 0.35;
+        audio.play().catch(() => {});
+    } catch (e) {}
+}
+
+// Pick a shopkeeper dialogue line for the requested mood, avoiding immediate repetition
+function pickShopkeeperLine(shop: Shop | undefined, mood: KeeperMood, prevLine?: string): string {
+    const customList = (shop?.shopkeeperDialogue?.[mood] || []).filter(s => s.trim() !== "");
+    const pool = customList.length > 0 ? customList : DEFAULT_SHOPKEEPER_DIALOGUE[mood];
+    if (!pool || pool.length === 0) return "";
+    if (pool.length === 1) return pool[0];
+    const filtered = prevLine ? pool.filter(l => l !== prevLine) : pool;
+    const candidates = filtered.length > 0 ? filtered : pool;
+    return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+// Minimal borderless inline stepper to reduce visual capsule clutter
 function InlineNumberInput({
     value,
     onChange,
     min = 0,
     max = 99999,
     fallbackValue = 0,
-    widthClass = "w-20",
-    heightClass = "h-7"
+    widthClass = "w-16"
 }: {
     value: number;
     onChange: (nextVal: number) => void;
@@ -138,7 +161,6 @@ function InlineNumberInput({
     max?: number;
     fallbackValue?: number;
     widthClass?: string;
-    heightClass?: string;
 }) {
     const [localStr, setLocalStr] = useState(value.toString());
     const [isFocused, setIsFocused] = useState(false);
@@ -175,12 +197,12 @@ function InlineNumberInput({
 
     return (
         <div
-            className={`flex items-center justify-between bg-black/40 rounded-full px-1 border border-white/15 shadow-sm ${widthClass} ${heightClass}`}
+            className={`flex items-center justify-between bg-black/20 rounded-lg px-0.5 h-7 border border-current/10 ${widthClass}`}
         >
             <button
                 type="button"
                 onClick={() => stepBy(-1)}
-                className="w-5 h-5 flex items-center justify-center font-bold text-gray-300 hover:text-white outline-none shrink-0"
+                className="w-5 h-5 flex items-center justify-center font-bold opacity-65 hover:opacity-100 outline-none shrink-0"
             >
                 -
             </button>
@@ -207,12 +229,12 @@ function InlineNumberInput({
                         e.currentTarget.blur();
                     }
                 }}
-                className="w-full min-w-0 bg-transparent text-center text-xs font-black text-white outline-none"
+                className="w-full min-w-0 bg-transparent text-center text-xs font-black outline-none"
             />
             <button
                 type="button"
                 onClick={() => stepBy(1)}
-                className="w-5 h-5 flex items-center justify-center font-bold text-gray-300 hover:text-white outline-none shrink-0"
+                className="w-5 h-5 flex items-center justify-center font-bold opacity-65 hover:opacity-100 outline-none shrink-0"
             >
                 +
             </button>
@@ -317,7 +339,7 @@ function FormNumberField({
     );
 }
 
-// Read merged inventory items including flat keys written by the character sheet extension
+// Read merged inventory items and filter out empty stubs without a valid name
 function readTokenInventory(token: any): any[] {
     const meta = (token.metadata?.[META_ID] as any) || {};
     const fallbackData = (meta.inventory as any[]) || [];
@@ -342,7 +364,57 @@ function readTokenInventory(token: any): any[] {
             }
         }
     }
-    return Array.from(mergedMap.values());
+    return Array.from(mergedMap.values()).filter(
+        item =>
+            item &&
+            typeof item.name === "string" &&
+            item.name.trim().length > 0 &&
+            (item.quantity === undefined || Number(item.quantity) > 0)
+    );
+}
+
+interface PlayerTokenOption {
+    id: string;
+    name: string;
+    avatarUrl: string;
+}
+
+// Filter scene tokens to only editable player characters with fallback to editable sheet tokens
+function filterPlayerCharacterOptions(allItems: any[]): PlayerTokenOption[] {
+    const editableSheetTokens: Array<PlayerTokenOption & { isPlayerCat: boolean }> = [];
+
+    for (const item of allItems) {
+        const rawMeta = (item.metadata || {}) as Record<string, any>;
+        if (Object.keys(rawMeta).some(k => k.startsWith("eu.armindo.embers"))) continue;
+
+        const sheetMeta = rawMeta[META_ID] as Record<string, any> | undefined;
+        if (!sheetMeta || typeof sheetMeta !== "object") continue;
+
+        const perm = String(sheetMeta.sheetPermission || "edit");
+        if (perm !== "edit") continue;
+
+        const rawCat = String(sheetMeta.sheetCategory || "").trim().toLowerCase();
+        const isPlayerCat =
+            rawCat === "player" ||
+            rawCat === "pc" ||
+            rawCat === "party" ||
+            rawCat.includes("玩家") ||
+            rawCat.includes("主角") ||
+            rawCat.includes("小隊");
+
+        editableSheetTokens.push({
+            id: item.id,
+            name: item.text?.plainText || item.name || "未命名角色",
+            avatarUrl: item.image?.url || "",
+            isPlayerCat
+        });
+    }
+
+    const prioritized = editableSheetTokens.some(t => t.isPlayerCat)
+        ? editableSheetTokens.filter(t => t.isPlayerCat)
+        : editableSheetTokens;
+
+    return prioritized.map(({ id, name, avatarUrl }) => ({ id, name, avatarUrl }));
 }
 
 export default function ShopModal() {
@@ -362,9 +434,10 @@ export default function ShopModal() {
     const [isWalletExpanded, setIsWalletExpanded] = useState<boolean>(false);
     const [logModalOpen, setLogModalOpen] = useState<boolean>(false);
 
-    const [availableTokens, setAvailableTokens] = useState<{ id: string; name: string }[]>([]);
+    const [availableTokens, setAvailableTokens] = useState<PlayerTokenOption[]>([]);
     const [activeTokenId, setActiveTokenId] = useState<string | null>(null);
     const [activeTokenName, setActiveTokenName] = useState<string>("");
+    const [activeTokenAvatar, setActiveTokenAvatar] = useState<string>("");
     const [tokenCurrency, setTokenCurrency] = useState<{ cp: number; sp: number; ep: number; gp: number; pp: number }>({
         cp: 0,
         sp: 0,
@@ -380,6 +453,11 @@ export default function ShopModal() {
     const [processingIds, setProcessingIds] = useState<Record<string, boolean>>({});
     const [tradeNotices, setTradeNotices] = useState<TradeNotice[]>([]);
     const [scenarioSentence, setScenarioSentence] = useState<string>("正在挑選商品...");
+
+    // Interactive shopkeeper dialogue banner state
+    const [keeperLine, setKeeperLine] = useState<string>("");
+    const [keeperMood, setKeeperMood] = useState<KeeperMood>("idle");
+    const [keeperAnimKey, setKeeperAnimKey] = useState<number>(0);
 
     // Item detail modal & DM item editor modal with tabs
     const [inspectingItem, setInspectingItem] = useState<{
@@ -398,12 +476,30 @@ export default function ShopModal() {
     const itemImageInputRef = useRef<HTMLInputElement | null>(null);
     const importItemsInputRef = useRef<HTMLInputElement | null>(null);
     const activeTokenIdRef = useRef<string | null>(null);
+    const shopRef = useRef<Shop | undefined>(undefined);
+    const keeperLineRef = useRef<string>("");
+    const keeperMoodRef = useRef<KeeperMood>("idle");
+    const keeperRevertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const shop: Shop | undefined =
+        shops.find(s => s.id === selectedShopId) || shops.find(s => isGM || s.isVisible);
 
     useEffect(() => {
         activeTokenIdRef.current = activeTokenId;
     }, [activeTokenId]);
 
-    // Push a new stacking trade notice at the top and auto-remove after 2.6 seconds
+    useEffect(() => {
+        shopRef.current = shop;
+    }, [shop]);
+
+    useEffect(() => {
+        keeperLineRef.current = keeperLine;
+    }, [keeperLine]);
+
+    useEffect(() => {
+        keeperMoodRef.current = keeperMood;
+    }, [keeperMood]);
+
     const pushTradeNotice = (text: string) => {
         const id = `${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
         setTradeNotices(prev => [{ id, text }, ...prev].slice(0, 4));
@@ -412,8 +508,34 @@ export default function ShopModal() {
         }, 2600);
     };
 
-    const shop: Shop | undefined =
-        shops.find(s => s.id === selectedShopId) || shops.find(s => isGM || s.isVisible);
+    const triggerKeeperReaction = (mood: KeeperMood) => {
+        const currentShop = shopRef.current;
+        if (!currentShop) return;
+        const nextLine = pickShopkeeperLine(currentShop, mood, keeperLineRef.current);
+        setKeeperMood(mood);
+        setKeeperLine(nextLine);
+        setKeeperAnimKey(k => k + 1);
+
+        if (keeperRevertTimerRef.current) {
+            clearTimeout(keeperRevertTimerRef.current);
+            keeperRevertTimerRef.current = null;
+        }
+        if (mood !== "idle") {
+            keeperRevertTimerRef.current = setTimeout(() => {
+                setKeeperMood("idle");
+                setKeeperLine(pickShopkeeperLine(shopRef.current, "idle", keeperLineRef.current));
+                setKeeperAnimKey(k => k + 1);
+            }, 4600);
+        }
+    };
+
+    const hasShopkeeper = Boolean(
+        shop &&
+            (shop.shopkeeperName?.trim() ||
+                shop.shopkeeperAvatarUrl ||
+                (shop.shopkeeperDialogue &&
+                    Object.values(shop.shopkeeperDialogue).some(arr => arr && arr.length > 0)))
+    );
 
     useEffect(() => {
         if (shop && !selectedShopId) {
@@ -421,12 +543,36 @@ export default function ShopModal() {
         }
         if (shop) {
             setScenarioSentence(pickShopScenarioSentence(shop));
+            setKeeperMood("idle");
+            setKeeperLine(pickShopkeeperLine(shop, "idle"));
+            setKeeperAnimKey(k => k + 1);
         }
     }, [shop?.id]);
+
+    // Periodically rotate idle shopkeeper dialogue while browsing
+    useEffect(() => {
+        if (!hasShopkeeper) return;
+        const timer = window.setInterval(() => {
+            if (keeperMoodRef.current !== "idle") return;
+            const next = pickShopkeeperLine(shopRef.current, "idle", keeperLineRef.current);
+            if (next) {
+                setKeeperLine(next);
+                setKeeperAnimKey(k => k + 1);
+            }
+        }, 12000);
+        return () => window.clearInterval(timer);
+    }, [hasShopkeeper, shop?.id]);
+
+    useEffect(() => {
+        return () => {
+            if (keeperRevertTimerRef.current) clearTimeout(keeperRevertTimerRef.current);
+        };
+    }, []);
 
     const syncFromTokenItem = (token: any) => {
         setActiveTokenId(token.id);
         setActiveTokenName(token.text?.plainText || token.name || "未命名角色");
+        setActiveTokenAvatar(token.image?.url || "");
         const meta = (token.metadata?.[META_ID] as any) || {};
         const rawCurr = token.metadata?.[CURR_ID] || meta.currency || { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 };
         setTokenCurrency({
@@ -446,17 +592,14 @@ export default function ShopModal() {
         const allItems = await OBR.scene.items.getItems(
             i => (i.layer === "CHARACTER" || i.layer === "MOUNT") && i.type === "IMAGE"
         );
-        const tokenList = allItems
-            .filter(i => !(i.metadata && i.metadata["eu.armindo.embers/is-effect-token"]))
-            .map(i => ({
-                id: i.id,
-                name: (i as any).text?.plainText || i.name || "未命名角色"
-            }));
-        setAvailableTokens(tokenList);
+        const playerList = filterPlayerCharacterOptions(allItems);
+        setAvailableTokens(playerList);
 
         const selection = await OBR.player.getSelection();
         if (selection && selection.length === 1) {
-            const matched = allItems.find(i => i.id === selection[0]);
+            const matched = allItems.find(
+                i => i.id === selection[0] && playerList.some(p => p.id === i.id)
+            );
             if (matched) {
                 syncFromTokenItem(matched);
                 return;
@@ -464,15 +607,26 @@ export default function ShopModal() {
         }
 
         if (preserveCurrent && activeTokenIdRef.current) {
-            const current = allItems.find(i => i.id === activeTokenIdRef.current);
+            const current = allItems.find(
+                i => i.id === activeTokenIdRef.current && playerList.some(p => p.id === i.id)
+            );
             if (current) {
                 syncFromTokenItem(current);
                 return;
             }
         }
 
+        if (playerList.length === 1) {
+            const onlyOne = allItems.find(i => i.id === playerList[0].id);
+            if (onlyOne) {
+                syncFromTokenItem(onlyOne);
+                return;
+            }
+        }
+
         setActiveTokenId(null);
         setActiveTokenName("");
+        setActiveTokenAvatar("");
         setTokenInventory([]);
     };
 
@@ -506,6 +660,7 @@ export default function ShopModal() {
                     if (data.success) {
                         const isSell = data.type === "SELL_RESPONSE";
                         playTradeSound(isSell);
+                        triggerKeeperReaction(isSell ? "sell" : "buy");
                         const itemName =
                             data.itemName ||
                             data.item?.name ||
@@ -643,6 +798,23 @@ export default function ShopModal() {
         );
     };
 
+    const handleToggleFeaturedItem = (itemId: string) => {
+        if (!shop) return;
+        playClickSound();
+        saveShops(
+            shops.map(s =>
+                s.id === shop.id
+                    ? {
+                          ...s,
+                          [shopSection]: (s[shopSection] || []).map((i: ShopItem) =>
+                              i.id === itemId ? { ...i, isFeatured: !i.isFeatured } : i
+                          )
+                      }
+                    : s
+            )
+        );
+    };
+
     const handleBuyItem = (item: ShopItem, isBoughtItem: boolean) => {
         if (!shop || processingIds[item.id]) return;
         playClickSound();
@@ -663,6 +835,7 @@ export default function ShopModal() {
 
         if (totalGP + 0.0001 < totalNeed) {
             pushTradeNotice(`餘額不足，需要 ${totalNeed.toFixed(2)} GP`);
+            if (hasShopkeeper) triggerKeeperReaction("broke");
             return;
         }
 
@@ -718,6 +891,10 @@ export default function ShopModal() {
 
     const handleSellInventoryItem = (invItem: any) => {
         if (!shop || !activeTokenId || processingIds[invItem.id]) return;
+        if (!invItem || typeof invItem.name !== "string" || !invItem.name.trim()) {
+            pushTradeNotice("無效的物品資料，無法出售");
+            return;
+        }
         playClickSound();
         const buybackMult = Math.min(1, Math.max(0, shop.buybackMultiplier ?? 1));
         if (buybackMult <= 0) {
@@ -764,7 +941,8 @@ export default function ShopModal() {
             quantity: Math.max(0, Math.round(Number(formItem.quantity) ?? 1)),
             isVisible: formItem.isVisible ?? true,
             isAttuned: Boolean(formItem.isAttuned),
-            isService: Boolean(formItem.isService)
+            isService: Boolean(formItem.isService),
+            isFeatured: Boolean(formItem.isFeatured)
         };
 
         saveShops(
@@ -808,7 +986,8 @@ export default function ShopModal() {
                         quantity: Number(raw.quantity) ?? 1,
                         isVisible: raw.isVisible ?? true,
                         isAttuned: Boolean(raw.isAttuned),
-                        isService: Boolean(raw.isService)
+                        isService: Boolean(raw.isService),
+                        isFeatured: Boolean(raw.isFeatured)
                     }));
                     saveShops(
                         shops.map(s =>
@@ -895,6 +1074,11 @@ export default function ShopModal() {
         )
         .slice()
         .sort((a, b) => {
+            if (shopSortMode === "default") {
+                const featDiff = (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0);
+                if (featDiff !== 0) return featDiff;
+                return 0;
+            }
             if (shopSortMode === "rarity") {
                 const diff = (RARITY_WEIGHT[b.rarity || "none"] || 0) - (RARITY_WEIGHT[a.rarity || "none"] || 0);
                 if (diff !== 0) return diff;
@@ -928,6 +1112,42 @@ export default function ShopModal() {
             return 0;
         });
 
+    const categoryFilterOptions: StorySelectOption[] = [
+        { value: "all", label: "所有分類" },
+        ...INVENTORY_CATEGORIES.map(c => ({ value: c.id, label: c.name }))
+    ];
+
+    const invLocationOptions: StorySelectOption[] = [
+        { value: "all", label: "全部位置" },
+        ...INVENTORY_CATEGORIES.map(c => ({ value: c.id, label: c.name }))
+    ];
+
+    const raritySelectOptions: StorySelectOption[] = Object.entries(RARITY_LABELS).map(([k, v]) => ({
+        value: k,
+        label: `稀有度：${v}`,
+        colorClass: RARITY_COLORS[k]
+    }));
+
+    const itemCatSelectOptions: StorySelectOption[] = INVENTORY_CATEGORIES.map(c => ({
+        value: c.id,
+        label: `分類：${c.name}`
+    }));
+
+    const playerSelectOptions: StorySelectOption[] = availableTokens.map(t => ({
+        value: t.id,
+        label: t.name,
+        avatarUrl: t.avatarUrl
+    }));
+
+    const keeperMoodBorder =
+        keeperMood === "buy"
+            ? "border-emerald-400/60"
+            : keeperMood === "sell"
+            ? "border-amber-400/60"
+            : keeperMood === "broke"
+            ? "border-rose-400/60"
+            : "border-white/20";
+
     return (
         <div
             style={{ backgroundColor: themeObj.bg, color: themeObj.text }}
@@ -948,7 +1168,7 @@ export default function ShopModal() {
                 onChange={handleImportShopItems}
             />
 
-            {/* Stacking Light-Gray Rounded Trade Notifications at Top Center */}
+            {/* Stacking Trade Notifications */}
             {tradeNotices.length > 0 && (
                 <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[350] flex flex-col items-center gap-1.5 pointer-events-none">
                     {tradeNotices.map(notice => (
@@ -962,8 +1182,8 @@ export default function ShopModal() {
                 </div>
             )}
 
-            {/* Responsive Locked Top Shop Banner */}
-            <div className="relative shrink-0 h-[88px] sm:h-[112px] flex items-end border-b border-current/15 overflow-hidden z-20">
+            {/* Locked Top Shop Banner with Fixed-Height Interactive Shopkeeper Dialogue */}
+            <div className="relative shrink-0 h-[104px] sm:h-[118px] flex items-center border-b border-current/15 overflow-hidden z-20">
                 {shop.backgroundImageUrl && (
                     <div className="absolute inset-0">
                         <CroppedImage
@@ -973,24 +1193,24 @@ export default function ShopModal() {
                             containerClassName="w-full h-full"
                             imgClassName="brightness-110 contrast-105"
                         />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-black/10 pointer-events-none" />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-black/15 pointer-events-none" />
                     </div>
                 )}
 
                 <div
-                    className={`relative z-10 w-full px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 ${
+                    className={`relative z-10 w-full px-4 sm:px-6 flex items-center justify-between gap-3 ${
                         shop.backgroundImageUrl ? "text-white" : ""
                     }`}
                 >
                     <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                            <h2 className="text-xl sm:text-2xl md:text-3xl font-black tracking-wide truncate drop-shadow-md">
+                            <h2 className="text-xl sm:text-2xl font-black tracking-wide truncate drop-shadow-md">
                                 {shop.name}
                             </h2>
-                            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/40 border border-white/20 shrink-0 shadow-sm">
+                            <div className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/35 border border-white/15 shrink-0">
                                 {getShopMultiplierIcon(shop.priceMultiplier)}
                                 {isGM && (
-                                    <span className="text-xs font-bold text-white">
+                                    <span className="text-[11px] font-bold text-white">
                                         x{shop.priceMultiplier}
                                     </span>
                                 )}
@@ -1002,26 +1222,63 @@ export default function ShopModal() {
                                     setLogModalOpen(true);
                                 }}
                                 title="檢視交易日誌"
-                                className="p-2 rounded-full bg-black/40 hover:bg-black/65 border border-white/20 text-amber-300 transition-colors outline-none shrink-0 shadow-sm"
+                                className="p-1.5 rounded-lg bg-black/35 hover:bg-black/60 text-amber-300 transition-colors outline-none shrink-0"
                             >
                                 <FaScroll className="w-3.5 h-3.5" />
                             </button>
                             {isGM && !shop.isVisible && (
-                                <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-rose-500/85 text-white shrink-0 shadow-sm">
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-rose-500/85 text-white shrink-0">
                                     打烊中
                                 </span>
                             )}
                         </div>
                         {shop.description && (
-                            <p className="text-xs sm:text-sm opacity-95 mt-1 line-clamp-1 sm:line-clamp-2 drop-shadow-md font-medium">
+                            <p className="text-xs sm:text-[13px] opacity-90 mt-1 line-clamp-1 drop-shadow-md font-medium">
                                 {shop.description}
                             </p>
                         )}
                     </div>
 
+                    {/* Fixed-Height Shopkeeper Bubble preventing header layout shifts */}
+                    {hasShopkeeper && keeperLine && (
+                        <div
+                            onClick={() => {
+                                playClickSound();
+                                triggerKeeperReaction("idle");
+                            }}
+                            title="點擊更換店主對話"
+                            className="hidden sm:flex items-center gap-3 shrink-0 cursor-pointer group/keeper"
+                        >
+                            <div
+                                key={keeperAnimKey}
+                                className={`shopkeeper-bubble-pop relative w-[250px] md:w-[320px] h-[64px] px-3.5 py-2 rounded-2xl bg-black/65 backdrop-blur-md border text-white shadow-xl flex flex-col justify-center ${keeperMoodBorder}`}
+                            >
+                                {shop.shopkeeperName && (
+                                    <span className="block text-[11px] font-black text-amber-300 leading-none mb-1 truncate">
+                                        {shop.shopkeeperName}
+                                    </span>
+                                )}
+                                <p className="text-[13px] sm:text-sm font-bold leading-snug line-clamp-2 text-gray-100">
+                                    「{keeperLine}」
+                                </p>
+                            </div>
+                            <div className="w-12 h-12 sm:w-[54px] sm:h-[54px] rounded-full bg-panel-content border-2 border-white/30 group-hover/keeper:border-panel-active overflow-hidden flex items-center justify-center shrink-0 shadow-lg transition-colors">
+                                {shop.shopkeeperAvatarUrl ? (
+                                    <img
+                                        src={shop.shopkeeperAvatarUrl}
+                                        alt={shop.shopkeeperName || "店主"}
+                                        className="w-full h-full object-cover"
+                                    />
+                                ) : (
+                                    <FaUser className="w-5 h-5 text-gray-300" />
+                                )}
+                            </div>
+                        </div>
+                    )}
+
                     <button
                         onClick={() => OBR.modal.close("eu.armindo.embers/shop-modal")}
-                        className="p-2 sm:p-2.5 rounded-full bg-black/40 hover:bg-black/65 text-white transition-colors outline-none shrink-0 border border-white/15 shadow-sm"
+                        className="p-2 rounded-lg bg-black/35 hover:bg-black/65 text-white transition-colors outline-none shrink-0"
                         title="離開商店"
                     >
                         <FaXmark className="w-4 h-4" />
@@ -1029,49 +1286,59 @@ export default function ShopModal() {
                 </div>
             </div>
 
-            {/* Dual-Column Trading Body with Independent Column Scrolling */}
-            <div className="flex-1 min-h-0 grid grid-cols-[1.35fr_1fr] divide-x divide-current/15 overflow-hidden">
-                {/* Left Column: Shop Counter */}
-                <div className="h-full min-h-0 flex flex-col p-3 sm:p-4 overflow-hidden">
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 shrink-0">
-                        <div className="flex items-center gap-1 bg-black/20 p-1 rounded-full">
+            {/* Dual-Column De-Capsulized Trading Body */}
+            <div className="flex-1 min-h-0 grid grid-cols-[1.38fr_1fr] divide-x divide-current/15 overflow-hidden">
+                {/* Left Column: Flat Ledger Shop Counter */}
+                <div className="h-full min-h-0 flex flex-col px-4 pt-3 pb-2 overflow-hidden">
+                    {/* Underline Section Tabs & Borderless Filter Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-current/15 shrink-0">
+                        <div className="flex items-center gap-4">
                             <button
+                                type="button"
                                 onClick={() => {
                                     playClickSound();
                                     setShopSection("items");
                                 }}
-                                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-bold transition-all outline-none ${
+                                className={`flex items-center gap-1.5 pb-1 text-xs font-black border-b-2 transition-colors outline-none ${
                                     shopSection === "items"
-                                        ? "bg-panel-active text-white shadow"
-                                        : "opacity-70 hover:opacity-100"
+                                        ? "border-panel-active text-current opacity-100"
+                                        : "border-transparent opacity-55 hover:opacity-90"
                                 }`}
                             >
-                                <FaStore className="w-3 h-3" /> 店內商品 {(shop.items || []).filter(i => isGM || i.isVisible !== false).length}
+                                <FaStore className="w-3 h-3 text-panel-active" />
+                                <span>店內商品</span>
+                                <span className="text-[11px] font-mono opacity-75">
+                                    {(shop.items || []).filter(i => isGM || i.isVisible !== false).length}
+                                </span>
                             </button>
                             <button
+                                type="button"
                                 onClick={() => {
                                     playClickSound();
                                     setShopSection("boughtItems");
                                 }}
-                                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-bold transition-all outline-none ${
+                                className={`flex items-center gap-1.5 pb-1 text-xs font-black border-b-2 transition-colors outline-none ${
                                     shopSection === "boughtItems"
-                                        ? "bg-amber-600 text-white shadow"
-                                        : "opacity-70 hover:opacity-100"
+                                        ? "border-amber-400 text-amber-300 opacity-100"
+                                        : "border-transparent opacity-55 hover:opacity-90"
                                 }`}
                             >
-                                二手收購區 {(shop.boughtItems || []).filter(i => isGM || i.isVisible !== false).length}
+                                <span>二手收購</span>
+                                <span className="text-[11px] font-mono opacity-75">
+                                    {(shop.boughtItems || []).filter(i => isGM || i.isVisible !== false).length}
+                                </span>
                             </button>
                         </div>
 
                         <div className="flex items-center gap-1.5 flex-wrap">
-                            <div className="flex items-center bg-black/20 rounded-full px-2.5 py-1 border border-current/10">
-                                <FaMagnifyingGlass className="w-3 h-3 opacity-60 mr-1.5" />
+                            <div className="flex items-center border-b border-current/25 focus-within:border-panel-active px-1 py-0.5 transition-colors">
+                                <FaMagnifyingGlass className="w-3 h-3 opacity-55 mr-1.5 shrink-0" />
                                 <input
                                     type="text"
                                     value={shopSearch}
                                     onChange={(e) => setShopSearch(e.target.value)}
                                     placeholder="搜尋商品..."
-                                    className="w-16 sm:w-20 bg-transparent text-xs font-bold outline-none placeholder:opacity-50"
+                                    className="w-20 sm:w-24 bg-transparent text-xs font-bold outline-none placeholder:opacity-45"
                                 />
                             </div>
 
@@ -1082,41 +1349,38 @@ export default function ShopModal() {
                                     setShopSortMode(nextSortMode);
                                 }}
                                 title={getSortButtonTitle(shopSortMode)}
-                                className={`w-7 h-7 rounded-full flex items-center justify-center border border-current/10 transition-colors outline-none shrink-0 ${
+                                className={`p-1.5 rounded-lg transition-colors outline-none shrink-0 ${
                                     shopSortMode === "default"
-                                        ? "bg-black/25 opacity-75 hover:opacity-100"
-                                        : "bg-panel-active text-white shadow-sm"
+                                        ? "opacity-65 hover:opacity-100 hover:bg-white/10"
+                                        : "bg-panel-active/25 text-[#d8b4fe]"
                                 }`}
                             >
                                 {renderSortIcon(shopSortMode)}
                             </button>
 
-                            <select
+                            <StorySelect
                                 value={shopCategoryFilter}
-                                onChange={(e) => setShopCategoryFilter(e.target.value)}
-                                className="bg-black/20 text-xs font-bold rounded-full px-2.5 py-1 outline-none border border-current/10 cursor-pointer"
-                            >
-                                <option value="all" className="bg-panel-base text-white">所有分類</option>
-                                {INVENTORY_CATEGORIES.map(c => (
-                                    <option key={c.id} value={c.id} className="bg-panel-base text-white">
-                                        {c.name}
-                                    </option>
-                                ))}
-                            </select>
+                                options={categoryFilterOptions}
+                                onChange={setShopCategoryFilter}
+                                variant="ghost"
+                                fullWidth={false}
+                                minMenuWidth={135}
+                                alignRight={true}
+                            />
 
                             {isGM && (
-                                <div className="flex items-center gap-1 bg-black/25 rounded-full p-0.5 border border-current/10">
+                                <div className="flex items-center gap-0.5 pl-1 border-l border-current/15">
                                     <button
                                         onClick={() => importItemsInputRef.current?.click()}
-                                        title="匯入商品 JSON 至此商店"
-                                        className="p-1.5 rounded-full opacity-75 hover:opacity-100 outline-none"
+                                        title="匯入商品 JSON"
+                                        className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-white/10 outline-none"
                                     >
                                         <FaUpload className="w-3 h-3" />
                                     </button>
                                     <button
                                         onClick={handleExportShopItems}
-                                        title="匯出此商店商品 JSON"
-                                        className="p-1.5 rounded-full opacity-75 hover:opacity-100 outline-none"
+                                        title="匯出商品 JSON"
+                                        className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-white/10 outline-none"
                                     >
                                         <FaDownload className="w-3 h-3" />
                                     </button>
@@ -1137,11 +1401,12 @@ export default function ShopModal() {
                                                 weight: 1,
                                                 cost: 10,
                                                 isVisible: true,
-                                                isService: false
+                                                isService: false,
+                                                isFeatured: false
                                             });
                                             setItemEditorOpen(true);
                                         }}
-                                        className="flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-panel-active text-white shadow outline-none hover:brightness-110"
+                                        className="flex items-center gap-1 ml-1 px-2.5 py-1 rounded-full text-xs font-bold bg-panel-active text-white shadow-sm outline-none hover:brightness-110"
                                     >
                                         <FaCirclePlus className="w-3 h-3" /> 新增
                                     </button>
@@ -1150,10 +1415,10 @@ export default function ShopModal() {
                         </div>
                     </div>
 
-                    {/* Shop Items Scroll List */}
-                    <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-2 pr-1">
+                    {/* Flat Ledger Shop Items List */}
+                    <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar divide-y divide-current/10 pr-1">
                         {activeShopList.length === 0 ? (
-                            <div className="text-center py-16 opacity-60 text-xs font-bold">
+                            <div className="text-center py-16 opacity-55 text-xs font-bold">
                                 目前此分區沒有符合條件的商品
                             </div>
                         ) : (
@@ -1175,81 +1440,101 @@ export default function ShopModal() {
                                                 sourceLabel: isSecondHandSection ? "商店二手商品" : "商店販售商品"
                                             });
                                         }}
-                                        className={`group shrink-0 flex items-center justify-between gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-black/25 border border-current/10 hover:border-current/30 cursor-pointer transition-all ${
-                                            isSoldOut && !isGM ? "opacity-50" : ""
-                                        }`}
+                                        className={`group relative flex items-center justify-between gap-3 py-2.5 pl-3 pr-2 hover:bg-black/15 cursor-pointer transition-colors ${
+                                            isSoldOut && !isGM ? "opacity-45" : ""
+                                        } ${item.isFeatured ? "bg-amber-400/[0.04]" : ""}`}
                                     >
-                                        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                                        {item.isFeatured && (
+                                            <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-amber-400/90 pointer-events-none" />
+                                        )}
+                                        <div className="flex items-center gap-3 min-w-0 flex-1">
                                             {item.imageUrl && (
                                                 <CroppedImage
                                                     src={item.imageUrl}
                                                     alt={item.name}
                                                     crop={item.imageCrop}
-                                                    containerClassName="w-11 h-11 sm:w-12 sm:h-12 rounded-xl shrink-0 border border-white/15 bg-black/30"
+                                                    containerClassName="w-10 h-10 sm:w-11 sm:h-11 rounded-lg shrink-0 border border-white/15 bg-black/25"
                                                 />
                                             )}
 
                                             <div className="min-w-0 flex-1">
                                                 <div className="flex items-center gap-1.5 flex-wrap">
+                                                    {item.isFeatured && (
+                                                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-400 shrink-0">
+                                                            <FaStar className="w-2.5 h-2.5" /> 主打
+                                                        </span>
+                                                    )}
                                                     {isGM && item.isVisible === false && (
-                                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-600 text-white font-bold">
-                                                            隱藏
+                                                        <span className="text-[10px] font-bold text-purple-300 opacity-85 shrink-0">
+                                                            [隱藏]
                                                         </span>
                                                     )}
                                                     {item.isService && (
-                                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 font-bold">
-                                                            服務
+                                                        <span className="text-[10px] font-bold text-amber-300/90 shrink-0">
+                                                            [服務]
                                                         </span>
                                                     )}
                                                     <span
-                                                        className={`font-bold text-sm sm:text-base truncate ${
+                                                        className={`font-bold text-sm sm:text-[15px] truncate ${
                                                             RARITY_COLORS[item.rarity || "none"]
                                                         }`}
                                                     >
                                                         {item.name}
                                                     </span>
                                                     {isSoldOut && (
-                                                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/30 text-red-300 font-bold">
+                                                        <span className="text-[10px] font-bold text-rose-400 shrink-0">
                                                             售罄
                                                         </span>
                                                     )}
                                                 </div>
 
-                                                <div className="flex items-center gap-2 sm:gap-3 text-xs font-bold opacity-80 mt-0.5">
+                                                <div className="flex items-center gap-2 text-xs font-bold opacity-80 mt-0.5">
                                                     <span className="text-amber-400">{finalPrice.toFixed(2)} GP</span>
-                                                    <span>•</span>
+                                                    <span className="opacity-35">•</span>
                                                     <span>{item.weight} lb</span>
-                                                    <span>•</span>
-                                                    <span>庫存：{item.quantity}</span>
+                                                    <span className="opacity-35">•</span>
+                                                    <span>庫存 {item.quantity}</span>
                                                 </div>
                                                 {item.description && (
-                                                    <p className="text-xs opacity-70 line-clamp-1 mt-0.5">
+                                                    <p className="text-xs opacity-65 line-clamp-1 mt-0.5">
                                                         {item.description}
                                                     </p>
                                                 )}
                                             </div>
                                         </div>
 
-                                        {/* Right Side Item Controls */}
+                                        {/* Right Side Clean Controls */}
                                         <div
                                             onClick={(e) => e.stopPropagation()}
-                                            className="flex items-center gap-1.5 sm:gap-2 shrink-0"
+                                            className="flex items-center gap-1.5 shrink-0"
                                         >
                                             {isGM ? (
-                                                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                                <div className="flex flex-col items-end gap-1 shrink-0">
                                                     <InlineNumberInput
                                                         value={item.quantity}
                                                         min={0}
                                                         max={99999}
                                                         fallbackValue={item.quantity}
-                                                        widthClass="w-[84px] sm:w-[88px]"
-                                                        heightClass="h-7"
+                                                        widthClass="w-[82px]"
                                                         onChange={(nextStock) =>
                                                             handleUpdateItemStock(item.id, nextStock)
                                                         }
                                                     />
-                                                    <div className="flex items-center justify-between w-[84px] sm:w-[88px] h-7 bg-black/40 rounded-full px-1.5 border border-white/15 shadow-sm">
+                                                    <div className="flex items-center gap-0.5">
                                                         <button
+                                                            type="button"
+                                                            onClick={() => handleToggleFeaturedItem(item.id)}
+                                                            className={`p-1 rounded outline-none transition-colors ${
+                                                                item.isFeatured
+                                                                    ? "text-amber-400"
+                                                                    : "opacity-45 hover:opacity-100"
+                                                            }`}
+                                                            title={item.isFeatured ? "取消招牌主打" : "設為招牌主打"}
+                                                        >
+                                                            <FaStar className="w-3 h-3" />
+                                                        </button>
+                                                        <button
+                                                            type="button"
                                                             onClick={() =>
                                                                 saveShops(
                                                                     shops.map(s =>
@@ -1273,20 +1558,21 @@ export default function ShopModal() {
                                                                     )
                                                                 )
                                                             }
-                                                            className={`w-6 h-6 flex items-center justify-center outline-none ${
+                                                            className={`p-1 rounded outline-none transition-colors ${
                                                                 item.isVisible !== false
                                                                     ? "text-panel-active"
-                                                                    : "text-gray-400 hover:text-white"
+                                                                    : "opacity-45 hover:opacity-100"
                                                             }`}
                                                             title="切換商品顯示"
                                                         >
                                                             {item.isVisible !== false ? (
-                                                                <FaEye className="w-3.5 h-3.5" />
+                                                                <FaEye className="w-3 h-3" />
                                                             ) : (
-                                                                <FaEyeSlash className="w-3.5 h-3.5" />
+                                                                <FaEyeSlash className="w-3 h-3" />
                                                             )}
                                                         </button>
                                                         <button
+                                                            type="button"
                                                             onClick={() => {
                                                                 setEditingListType(shopSection);
                                                                 setEditingItem(item);
@@ -1295,12 +1581,13 @@ export default function ShopModal() {
                                                                 setItemEditorOpen(true);
                                                                 playClickSound();
                                                             }}
-                                                            className="w-6 h-6 flex items-center justify-center text-gray-300 hover:text-white outline-none"
+                                                            className="p-1 rounded opacity-65 hover:opacity-100 outline-none"
                                                             title="編輯商品"
                                                         >
                                                             <FaPencil className="w-3 h-3" />
                                                         </button>
                                                         <button
+                                                            type="button"
                                                             onClick={() =>
                                                                 confirmDeleteItemId === item.id
                                                                     ? saveShops(
@@ -1321,15 +1608,15 @@ export default function ShopModal() {
                                                                     : setConfirmDeleteItemId(item.id)
                                                             }
                                                             onMouseLeave={() => setConfirmDeleteItemId(null)}
-                                                            className={`w-6 h-6 flex items-center justify-center outline-none ${
+                                                            className={`p-1 rounded outline-none ${
                                                                 confirmDeleteItemId === item.id
-                                                                    ? "text-red-400"
-                                                                    : "text-gray-300 hover:text-red-400"
+                                                                    ? "text-rose-400"
+                                                                    : "opacity-65 hover:text-rose-400 hover:opacity-100"
                                                             }`}
                                                             title="刪除商品"
                                                         >
                                                             {confirmDeleteItemId === item.id ? (
-                                                                <FaXmark className="w-3.5 h-3.5" />
+                                                                <FaXmark className="w-3 h-3" />
                                                             ) : (
                                                                 <FaTrash className="w-3 h-3" />
                                                             )}
@@ -1344,8 +1631,7 @@ export default function ShopModal() {
                                                             min={1}
                                                             max={item.quantity}
                                                             fallbackValue={1}
-                                                            widthClass="w-16 sm:w-20"
-                                                            heightClass="h-7"
+                                                            widthClass="w-16"
                                                             onChange={(nextQty) =>
                                                                 setBuyQuantities(p => ({
                                                                     ...p,
@@ -1357,12 +1643,12 @@ export default function ShopModal() {
                                                     <button
                                                         disabled={isSoldOut || processingIds[item.id]}
                                                         onClick={() => handleBuyItem(item, isSecondHandSection)}
-                                                        className={`px-3 sm:px-3.5 py-1.5 rounded-full text-xs font-black outline-none transition-all ${
+                                                        className={`px-3.5 py-1.5 rounded-full text-xs font-black outline-none transition-all ${
                                                             isSoldOut
                                                                 ? "bg-black/20 opacity-40 cursor-not-allowed"
                                                                 : processingIds[item.id]
                                                                 ? "bg-gray-600 text-gray-300 cursor-wait"
-                                                                : "bg-panel-active text-white shadow hover:brightness-110"
+                                                                : "bg-panel-active text-white shadow-sm hover:brightness-110"
                                                         }`}
                                                     >
                                                         {processingIds[item.id]
@@ -1381,76 +1667,81 @@ export default function ShopModal() {
                     </div>
                 </div>
 
-                {/* Right Column: Prominent Trader Header & Backpack */}
-                <div className="h-full min-h-0 flex flex-col p-3 sm:p-4 bg-black/15 overflow-hidden">
-                    {/* Prominent Trader Selector & White 14px Scenario Card */}
-                    <div className="p-3 rounded-2xl bg-black/30 border border-current/15 mb-2.5 shrink-0 flex flex-col gap-1.5">
+                {/* Right Column: Clean Character Header & Flat Backpack Ledger */}
+                <div className="h-full min-h-0 flex flex-col px-4 pt-3 pb-2 bg-black/15 overflow-hidden">
+                    {/* Flat Trader Selector Header */}
+                    <div className="pb-2.5 mb-2 border-b border-current/15 shrink-0 flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                                <FaBagShopping className="w-4 h-4 text-[#bb99ff] shrink-0" />
-                                <span className="text-base sm:text-lg font-black text-[#bb99ff] truncate">
+                                {activeTokenId && activeTokenAvatar ? (
+                                    <img
+                                        src={activeTokenAvatar}
+                                        alt={activeTokenName}
+                                        className="w-7 h-7 rounded-full object-cover border border-panel-active/65 shrink-0"
+                                    />
+                                ) : (
+                                    <FaBagShopping className="w-4 h-4 text-[#bb99ff] shrink-0" />
+                                )}
+                                <span className="text-base font-black text-[#bb99ff] truncate">
                                     {activeTokenId ? activeTokenName : "尚未選取購物角色"}
                                 </span>
                             </div>
 
-                            <select
+                            <StorySelect
                                 value={activeTokenId || ""}
-                                onChange={async (e) => {
-                                    const id = e.target.value;
+                                options={playerSelectOptions}
+                                placeholder="切換角色"
+                                emptyText="場上尚無玩家角色"
+                                variant="subtle"
+                                fullWidth={false}
+                                minMenuWidth={180}
+                                alignRight={true}
+                                onChange={async (id) => {
                                     if (!id) {
                                         setActiveTokenId(null);
                                         setActiveTokenName("");
+                                        setActiveTokenAvatar("");
                                         setTokenInventory([]);
                                         return;
                                     }
                                     const items = await OBR.scene.items.getItems([id]);
                                     if (items.length > 0) syncFromTokenItem(items[0]);
                                 }}
-                                className="bg-black/40 text-xs font-bold text-amber-300 rounded-full px-2.5 py-1 border border-white/15 outline-none cursor-pointer shrink-0"
-                            >
-                                <option value="" className="bg-panel-base text-gray-400">
-                                    切換購物角色...
-                                </option>
-                                {availableTokens.map(t => (
-                                    <option key={t.id} value={t.id} className="bg-panel-base text-white">
-                                        {t.name}
-                                    </option>
-                                ))}
-                            </select>
+                            />
                         </div>
 
                         {activeTokenId && (
-                            <p className="text-[14px] font-bold text-white leading-relaxed">
+                            <p className="text-[13px] font-bold opacity-90 leading-snug">
                                 {scenarioSentence}
                             </p>
                         )}
                     </div>
 
                     {!activeTokenId ? (
-                        <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-6 rounded-2xl border border-dashed border-current/15 bg-black/10">
-                            <FaUserCheck className="w-8 h-8 opacity-40 mb-3" />
+                        <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-6">
+                            <FaUserCheck className="w-8 h-8 opacity-35 mb-3" />
                             <p className="text-sm font-black mb-1">請先設定選購角色</p>
-                            <p className="text-xs opacity-70 leading-relaxed max-w-[240px]">
-                                請由上方下拉選單選擇你要進行交易的角色，或直接在地圖上點選你的角色代表物。
+                            <p className="text-xs opacity-65 leading-relaxed max-w-[230px]">
+                                請由右上方選單選擇玩家角色，或直接在地圖上點選你的角色棋子。
                             </p>
                         </div>
                     ) : (
                         <>
-                            {/* Collapsible Currency & Weight Status Card */}
-                            <div className="rounded-2xl bg-black/25 border border-current/10 mb-2.5 shrink-0 overflow-hidden">
+                            {/* Minimal Collapsible Currency & Weight Strip */}
+                            <div className="pb-2 mb-2 border-b border-current/15 shrink-0">
                                 <div
                                     onClick={() => {
                                         playClickSound();
                                         setIsWalletExpanded(prev => !prev);
                                     }}
-                                    className="px-3.5 py-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-black/20 transition-colors"
+                                    className="py-1 flex items-center justify-between gap-2 cursor-pointer hover:opacity-100 transition-opacity"
                                 >
                                     <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
                                         <span className="flex items-center gap-1.5 text-xs font-black text-amber-400">
                                             <FaCoins className="w-3.5 h-3.5 shrink-0" />
                                             {totalGP.toFixed(2)} GP
                                         </span>
-                                        <span className="opacity-30">|</span>
+                                        <span className="opacity-25">|</span>
                                         <span className={`flex items-center gap-1.5 text-xs font-black ${weightColor}`}>
                                             <FaWeightHanging className="w-3.5 h-3.5 shrink-0" />
                                             {currentTotalWeight.toFixed(1)} / {tokenMaxWeight} lb
@@ -1460,60 +1751,56 @@ export default function ShopModal() {
                                         </span>
                                     </div>
 
-                                    <button
-                                        type="button"
-                                        className="p-1 opacity-70 hover:opacity-100 outline-none shrink-0"
-                                        title={isWalletExpanded ? "收起資產與負重明細" : "展開資產與負重明細"}
-                                    >
+                                    <span className="opacity-65 shrink-0">
                                         {isWalletExpanded ? (
                                             <FaCaretUp className="w-3.5 h-3.5" />
                                         ) : (
                                             <FaCaretDown className="w-3.5 h-3.5" />
                                         )}
-                                    </button>
+                                    </span>
                                 </div>
 
                                 {isWalletExpanded && (
-                                    <div className="px-3.5 pb-3 pt-2 border-t border-current/10 flex flex-col gap-2.5 animate-in fade-in duration-150">
+                                    <div className="pt-2 flex flex-col gap-2 animate-in fade-in duration-150">
                                         <div className="flex items-center justify-between">
-                                            <span className="text-[11px] font-bold opacity-75">各幣種持有數量</span>
+                                            <span className="text-[11px] font-bold opacity-70">持有貨幣明細</span>
                                             <button
                                                 onClick={(e) => {
                                                     e.stopPropagation();
                                                     handleConsolidateCurrency();
                                                 }}
-                                                title="將銅幣、銀幣、電金幣與白金幣自動換算整合為金幣"
-                                                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/35 hover:bg-black/55 text-[11px] font-bold outline-none transition-colors"
+                                                title="將零散貨幣自動換算整合為金幣"
+                                                className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/25 hover:bg-black/45 text-[11px] font-bold outline-none transition-colors"
                                             >
                                                 <FaArrowsRotate className="w-3 h-3 text-amber-300" /> 整合貨幣
                                             </button>
                                         </div>
 
                                         <div className="grid grid-cols-5 gap-1.5 text-center text-[11px] font-bold">
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-sky-300 block">PP</span>
                                                 {tokenCurrency.pp}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-amber-400 block">GP</span>
                                                 {tokenCurrency.gp}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-indigo-300 block">EP</span>
                                                 {tokenCurrency.ep}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-slate-300 block">SP</span>
                                                 {tokenCurrency.sp}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-orange-400 block">CP</span>
                                                 {tokenCurrency.cp}
                                             </div>
                                         </div>
 
-                                        <div className="pt-1">
-                                            <div className="w-full h-2 bg-black/40 rounded-full overflow-hidden shadow-inner">
+                                        <div>
+                                            <div className="w-full h-1.5 bg-black/35 rounded-full overflow-hidden">
                                                 <div
                                                     className={`h-full transition-all duration-500 ${barColor}`}
                                                     style={{
@@ -1524,7 +1811,7 @@ export default function ShopModal() {
                                                     }}
                                                 />
                                             </div>
-                                            <div className="text-[11px] font-bold opacity-65 text-right mt-1">
+                                            <div className="text-[10px] font-bold opacity-60 text-right mt-1">
                                                 硬幣 {coinWeight.toFixed(1)} lb | 物品 {itemsWeight.toFixed(1)} lb | 容器 {containersWeight} lb
                                             </div>
                                         </div>
@@ -1532,36 +1819,31 @@ export default function ShopModal() {
                                 )}
                             </div>
 
-                            {/* Inventory Filter, Buyback Rate & Icon-Only Sort Bar */}
-                            <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
+                            {/* Flat Inventory Filter & Buyback Bar */}
+                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-current/10 shrink-0">
                                 <div className="flex items-center gap-2 min-w-0">
                                     <span className="text-xs font-bold opacity-80 shrink-0">
-                                        行囊物品 {filteredInventory.length}
+                                        行囊 {filteredInventory.length}
                                     </span>
                                     {isGM ? (
-                                        <select
-                                            value={shop.buybackMultiplier ?? 1}
-                                            onChange={(e) => {
-                                                playClickSound();
-                                                const nextVal = Math.min(1, Math.max(0, Number(e.target.value)));
+                                        <StorySelect
+                                            value={String(shop.buybackMultiplier ?? 1)}
+                                            options={BUYBACK_OPTIONS}
+                                            variant="ghost"
+                                            fullWidth={false}
+                                            minMenuWidth={118}
+                                            className="!text-amber-300 !py-0.5 !px-1.5"
+                                            onChange={(val) => {
+                                                const nextVal = Math.min(1, Math.max(0, Number(val)));
                                                 saveShops(
                                                     shops.map(s =>
                                                         s.id === shop.id ? { ...s, buybackMultiplier: nextVal } : s
                                                     )
                                                 );
                                             }}
-                                            title="調整本店收購物品倍率"
-                                            className="bg-amber-500/20 text-amber-300 text-[11px] font-bold rounded-full px-2 py-0.5 border border-amber-400/35 outline-none cursor-pointer"
-                                        >
-                                            <option value={0} className="bg-panel-base text-white">不收購</option>
-                                            <option value={0.25} className="bg-panel-base text-white">收購 x0.25</option>
-                                            <option value={0.5} className="bg-panel-base text-white">收購 x0.5</option>
-                                            <option value={0.75} className="bg-panel-base text-white">收購 x0.75</option>
-                                            <option value={0.8} className="bg-panel-base text-white">收購 x0.8</option>
-                                            <option value={1} className="bg-panel-base text-white">收購 x1.0</option>
-                                        </select>
+                                        />
                                     ) : (
-                                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30 shrink-0">
+                                        <span className="text-[11px] font-bold text-amber-300/90 shrink-0">
                                             {(shop.buybackMultiplier ?? 1) <= 0
                                                 ? "本店不收購"
                                                 : `收購 x${shop.buybackMultiplier ?? 1}`}
@@ -1569,7 +1851,7 @@ export default function ShopModal() {
                                     )}
                                 </div>
 
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex items-center gap-1 shrink-0">
                                     <button
                                         type="button"
                                         onClick={() => {
@@ -1577,33 +1859,30 @@ export default function ShopModal() {
                                             setInvSortMode(nextSortMode);
                                         }}
                                         title={getSortButtonTitle(invSortMode)}
-                                        className={`w-7 h-7 rounded-full flex items-center justify-center border border-current/10 transition-colors outline-none ${
+                                        className={`p-1.5 rounded-lg transition-colors outline-none ${
                                             invSortMode === "default"
-                                                ? "bg-black/25 opacity-75 hover:opacity-100"
-                                                : "bg-panel-active text-white shadow-sm"
+                                                ? "opacity-65 hover:opacity-100 hover:bg-white/10"
+                                                : "bg-panel-active/25 text-[#d8b4fe]"
                                         }`}
                                     >
                                         {renderSortIcon(invSortMode)}
                                     </button>
-                                    <select
+                                    <StorySelect
                                         value={invCategoryFilter}
-                                        onChange={(e) => setInvCategoryFilter(e.target.value)}
-                                        className="bg-black/25 text-xs font-bold rounded-full px-2.5 py-1 outline-none border border-current/10 cursor-pointer"
-                                    >
-                                        <option value="all" className="bg-panel-base text-white">全部位置</option>
-                                        {INVENTORY_CATEGORIES.map(c => (
-                                            <option key={c.id} value={c.id} className="bg-panel-base text-white">
-                                                {c.name}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        options={invLocationOptions}
+                                        onChange={setInvCategoryFilter}
+                                        variant="ghost"
+                                        fullWidth={false}
+                                        minMenuWidth={128}
+                                        alignRight={true}
+                                    />
                                 </div>
                             </div>
 
-                            {/* Inventory Items Scroll List */}
-                            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-2 pr-1">
+                            {/* Flat Ledger Inventory List */}
+                            <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar divide-y divide-current/10 pr-1">
                                 {filteredInventory.length === 0 ? (
-                                    <div className="text-center py-12 opacity-60 text-xs font-bold">
+                                    <div className="text-center py-12 opacity-55 text-xs font-bold">
                                         行囊內目前沒有物品
                                     </div>
                                 ) : (
@@ -1630,7 +1909,7 @@ export default function ShopModal() {
                                                         sourceLabel: `背包物品 | ${catObj?.name || "背包"}`
                                                     });
                                                 }}
-                                                className="shrink-0 flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-black/25 border border-current/10 hover:border-current/30 cursor-pointer transition-all"
+                                                className="flex items-center justify-between gap-2 py-2.5 px-1.5 hover:bg-black/15 cursor-pointer transition-colors"
                                             >
                                                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                                     {invItem.imageUrl && (
@@ -1638,7 +1917,7 @@ export default function ShopModal() {
                                                             src={invItem.imageUrl}
                                                             alt={invItem.name}
                                                             crop={invItem.imageCrop}
-                                                            containerClassName="w-10 h-10 rounded-xl shrink-0 border border-white/15 bg-black/30"
+                                                            containerClassName="w-9 h-9 rounded-lg shrink-0 border border-white/15 bg-black/25"
                                                         />
                                                     )}
                                                     <div className="min-w-0 flex-1">
@@ -1650,17 +1929,17 @@ export default function ShopModal() {
                                                             >
                                                                 {invItem.name}
                                                             </span>
-                                                            <span className="text-[11px] font-mono font-bold opacity-75 shrink-0">
+                                                            <span className="text-[11px] font-mono font-bold opacity-70 shrink-0">
                                                                 x{invItem.quantity}
                                                             </span>
                                                         </div>
                                                         <div className="flex items-center gap-2 text-[11px] font-bold opacity-75 mt-0.5">
                                                             <span className="text-amber-400">
                                                                 {isBuybackDisabled
-                                                                    ? "本店不收購"
-                                                                    : `收購單價：${unitSellPrice.toFixed(2)} GP`}
+                                                                    ? "不收購"
+                                                                    : `${unitSellPrice.toFixed(2)} GP`}
                                                             </span>
-                                                            <span>•</span>
+                                                            <span className="opacity-35">•</span>
                                                             <span>{invItem.weight || 0} lb</span>
                                                         </div>
                                                     </div>
@@ -1677,7 +1956,6 @@ export default function ShopModal() {
                                                             max={invItem.quantity}
                                                             fallbackValue={1}
                                                             widthClass="w-16"
-                                                            heightClass="h-7"
                                                             onChange={(nextQty) =>
                                                                 setSellQuantities(p => ({
                                                                     ...p,
@@ -1692,14 +1970,14 @@ export default function ShopModal() {
                                                         onClick={() => handleSellInventoryItem(invItem)}
                                                         className={`px-3 py-1.5 rounded-full text-xs font-black outline-none transition-all ${
                                                             isBuybackDisabled
-                                                                ? "bg-black/25 text-gray-400 opacity-50 cursor-not-allowed"
+                                                                ? "bg-black/20 opacity-40 cursor-not-allowed"
                                                                 : processingIds[invItem.id]
                                                                 ? "bg-gray-600 text-gray-300 cursor-wait"
-                                                                : "bg-amber-600 hover:bg-amber-500 text-white shadow"
+                                                                : "bg-amber-600 hover:bg-amber-500 text-white shadow-sm"
                                                         }`}
                                                     >
                                                         {isBuybackDisabled
-                                                            ? "不收購"
+                                                            ? "不收"
                                                             : processingIds[invItem.id]
                                                             ? "處理中"
                                                             : "出售"}
@@ -1738,7 +2016,7 @@ export default function ShopModal() {
                             </button>
                         </div>
 
-                        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-2 pr-0.5">
+                        <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar flex flex-col gap-2 pr-0.5">
                             {logs.length === 0 ? (
                                 <p className="text-xs text-gray-500 text-center my-auto font-bold">
                                     尚無任何交易紀錄
@@ -1768,7 +2046,7 @@ export default function ShopModal() {
                 </div>
             )}
 
-            {/* Item Detail Inspection Popup with Centered Pipe-Separated Metadata */}
+            {/* Item Detail Inspection Popup */}
             {inspectingItem && (
                 <div
                     onClick={() => setInspectingItem(null)}
@@ -1800,7 +2078,7 @@ export default function ShopModal() {
                                 containerClassName="w-full h-56 bg-black/30 border-b border-current/15 shrink-0"
                             />
                         )}
-                        <div className="p-5 overflow-y-auto no-scrollbar flex-1">
+                        <div className="p-5 overflow-y-auto editor-scrollbar flex-1">
                             <div className="flex items-start justify-between gap-2 border-b border-current/15 pb-3 mb-3">
                                 <div className="min-w-0 flex-1">
                                     <span className="text-[11px] font-bold opacity-70 block mb-0.5">
@@ -1856,10 +2134,10 @@ export default function ShopModal() {
                 </div>
             )}
 
-            {/* DM Add / Edit Shop Item Modal with Two Tabs */}
+            {/* DM Add / Edit Shop Item Modal with Unified StorySelect */}
             {isGM && itemEditorOpen && (
                 <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in">
-                    <div className="w-full max-w-[400px] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl overflow-hidden">
+                    <div className="w-full max-w-[400px] max-h-[90vh] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl overflow-hidden">
                         <div className="flex items-center justify-between mb-3 shrink-0">
                             <h3 className="font-bold text-base">
                                 {editingItem ? "編輯商品資訊" : "新增商店商品"}
@@ -1872,7 +2150,7 @@ export default function ShopModal() {
                             </button>
                         </div>
 
-                        <div className="flex bg-panel-base/90 rounded-2xl p-1.5 mb-4 shadow-inner shrink-0">
+                        <div className="flex bg-panel-base/90 rounded-2xl p-1 mb-3.5 shadow-inner shrink-0">
                             <button
                                 type="button"
                                 onClick={() => {
@@ -1903,163 +2181,165 @@ export default function ShopModal() {
                             </button>
                         </div>
 
-                        {itemEditTab === "basic" && (
-                            <div className="flex flex-col gap-3 animate-in fade-in">
-                                <input
-                                    autoFocus
-                                    type="text"
-                                    value={formItem.name || ""}
-                                    onChange={(e) => setFormItem({ ...formItem, name: e.target.value })}
-                                    placeholder="商品名稱"
-                                    className={`w-full bg-panel-base text-sm font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active ${
-                                        RARITY_COLORS[formItem.rarity || "none"]
-                                    }`}
-                                />
-
-                                <div className="grid grid-cols-2 gap-2">
-                                    <select
-                                        value={formItem.rarity || "none"}
-                                        onChange={(e) => setFormItem({ ...formItem, rarity: e.target.value })}
-                                        className={`bg-panel-base text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active ${
+                        <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar pr-0.5">
+                            {itemEditTab === "basic" && (
+                                <div className="flex flex-col gap-3 animate-in fade-in">
+                                    <input
+                                        autoFocus
+                                        type="text"
+                                        value={formItem.name || ""}
+                                        onChange={(e) => setFormItem({ ...formItem, name: e.target.value })}
+                                        placeholder="商品名稱"
+                                        className={`w-full bg-panel-base text-sm font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active ${
                                             RARITY_COLORS[formItem.rarity || "none"]
                                         }`}
-                                    >
-                                        {Object.entries(RARITY_LABELS).map(([k, v]) => (
-                                            <option
-                                                key={k}
-                                                value={k}
-                                                className={`bg-panel-base font-bold ${RARITY_COLORS[k]}`}
-                                            >
-                                                稀有度：{v}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <select
-                                        value={formItem.category || "backpack"}
-                                        onChange={(e) => setFormItem({ ...formItem, category: e.target.value })}
-                                        className="bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                                    >
-                                        {INVENTORY_CATEGORIES.map(c => (
-                                            <option key={c.id} value={c.id} className="bg-panel-base">
-                                                分類：{c.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-
-                                <div className="grid grid-cols-3 gap-2">
-                                    <FormNumberField
-                                        label="庫存數量"
-                                        value={formItem.quantity ?? 1}
-                                        min={0}
-                                        step={1}
-                                        isInteger={true}
-                                        onChange={(v) => setFormItem({ ...formItem, quantity: v })}
                                     />
-                                    <FormNumberField
-                                        label="單件重量 lb"
-                                        value={formItem.weight ?? 0}
-                                        min={0}
-                                        step={0.1}
-                                        onChange={(v) => setFormItem({ ...formItem, weight: v })}
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <StorySelect
+                                            value={formItem.rarity || "none"}
+                                            options={raritySelectOptions}
+                                            variant="subtle"
+                                            minMenuWidth={150}
+                                            onChange={(val) => setFormItem({ ...formItem, rarity: val })}
+                                        />
+                                        <StorySelect
+                                            value={formItem.category || "backpack"}
+                                            options={itemCatSelectOptions}
+                                            variant="subtle"
+                                            minMenuWidth={150}
+                                            alignRight={true}
+                                            onChange={(val) => setFormItem({ ...formItem, category: val })}
+                                        />
+                                    </div>
+
+                                    <div className="grid grid-cols-3 gap-2">
+                                        <FormNumberField
+                                            label="庫存數量"
+                                            value={formItem.quantity ?? 1}
+                                            min={0}
+                                            step={1}
+                                            isInteger={true}
+                                            onChange={(v) => setFormItem({ ...formItem, quantity: v })}
+                                        />
+                                        <FormNumberField
+                                            label="單件重量 lb"
+                                            value={formItem.weight ?? 0}
+                                            min={0}
+                                            step={0.1}
+                                            onChange={(v) => setFormItem({ ...formItem, weight: v })}
+                                        />
+                                        <FormNumberField
+                                            label="基礎原價 GP"
+                                            value={formItem.cost ?? 0}
+                                            min={0}
+                                            step={0.5}
+                                            textColorClass="text-amber-400"
+                                            onChange={(v) => setFormItem({ ...formItem, cost: v })}
+                                        />
+                                    </div>
+
+                                    <textarea
+                                        value={formItem.description || ""}
+                                        onChange={(e) => setFormItem({ ...formItem, description: e.target.value })}
+                                        placeholder="輸入商品詳細背景描述與效果..."
+                                        className="w-full h-24 bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none resize-none overflow-y-auto editor-scrollbar border border-transparent focus:border-panel-active leading-relaxed"
                                     />
-                                    <FormNumberField
-                                        label="基礎原價 GP"
-                                        value={formItem.cost ?? 0}
-                                        min={0}
-                                        step={0.5}
-                                        textColorClass="text-amber-400"
-                                        onChange={(v) => setFormItem({ ...formItem, cost: v })}
-                                    />
-                                </div>
 
-                                <textarea
-                                    value={formItem.description || ""}
-                                    onChange={(e) => setFormItem({ ...formItem, description: e.target.value })}
-                                    placeholder="輸入商品詳細背景描述與效果..."
-                                    className="w-full h-24 bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none resize-none overflow-y-auto editor-scrollbar border border-transparent focus:border-panel-active leading-relaxed"
-                                />
-
-                                <div className="flex items-center gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() =>
-                                            setFormItem({ ...formItem, isVisible: !(formItem.isVisible ?? true) })
-                                        }
-                                        className={`flex-1 h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
-                                            formItem.isVisible !== false
-                                                ? "bg-panel-active/20 border-panel-active text-panel-active"
-                                                : "bg-panel-base border-transparent text-gray-400"
-                                        }`}
-                                    >
-                                        {formItem.isVisible !== false ? "對玩家公開" : "隱藏商品"}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setFormItem({ ...formItem, isService: !formItem.isService })}
-                                        className={`flex-1 h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
-                                            formItem.isService
-                                                ? "bg-amber-500/20 border-amber-500 text-amber-400"
-                                                : "bg-panel-base border-transparent text-gray-400"
-                                        }`}
-                                    >
-                                        {formItem.isService ? "無形服務" : "實體物品"}
-                                    </button>
-                                </div>
-                            </div>
-                        )}
-
-                        {itemEditTab === "image" && (
-                            <div className="flex flex-col gap-3 animate-in fade-in">
-                                <div className="flex items-center gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={handlePickItemOBRAsset}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
-                                    >
-                                        <FaCloudArrowUp className="w-4 h-4 text-panel-active" /> 圖庫選圖
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => itemImageInputRef.current?.click()}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
-                                    >
-                                        <FaImage className="w-4 h-4 text-amber-400" /> 本機上傳
-                                    </button>
-                                    {formItem.imageUrl && (
+                                    <div className="grid grid-cols-3 gap-1.5">
                                         <button
                                             type="button"
                                             onClick={() =>
-                                                setFormItem({
-                                                    ...formItem,
-                                                    imageUrl: "",
-                                                    imageCrop: { ...DEFAULT_IMAGE_CROP }
-                                                })
+                                                setFormItem({ ...formItem, isVisible: !(formItem.isVisible ?? true) })
                                             }
-                                            className="px-3 py-2.5 rounded-xl bg-panel-base text-xs font-bold text-red-400 hover:text-red-300 outline-none border border-panel-inactive"
+                                            className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
+                                                formItem.isVisible !== false
+                                                    ? "bg-panel-active/20 border-panel-active text-[#d8b4fe]"
+                                                    : "bg-panel-base border-transparent text-gray-400"
+                                            }`}
                                         >
-                                            移除
+                                            {formItem.isVisible !== false ? "公開" : "隱藏"}
                                         </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setFormItem({ ...formItem, isService: !formItem.isService })}
+                                            className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
+                                                formItem.isService
+                                                    ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                                                    : "bg-panel-base border-transparent text-gray-400"
+                                            }`}
+                                        >
+                                            {formItem.isService ? "無形服務" : "實體物品"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                setFormItem({ ...formItem, isFeatured: !formItem.isFeatured })
+                                            }
+                                            className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors flex items-center justify-center gap-1 ${
+                                                formItem.isFeatured
+                                                    ? "bg-amber-400/20 border-amber-400 text-amber-300"
+                                                    : "bg-panel-base border-transparent text-gray-400"
+                                            }`}
+                                        >
+                                            <FaStar className="w-3 h-3" /> 主打
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {itemEditTab === "image" && (
+                                <div className="flex flex-col gap-3 animate-in fade-in">
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={handlePickItemOBRAsset}
+                                            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        >
+                                            <FaCloudArrowUp className="w-4 h-4 text-panel-active" /> 圖庫選圖
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => itemImageInputRef.current?.click()}
+                                            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        >
+                                            <FaImage className="w-4 h-4 text-amber-400" /> 本機上傳
+                                        </button>
+                                        {formItem.imageUrl && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setFormItem({
+                                                        ...formItem,
+                                                        imageUrl: "",
+                                                        imageCrop: { ...DEFAULT_IMAGE_CROP }
+                                                    })
+                                                }
+                                                className="px-3 py-2.5 rounded-xl bg-panel-base text-xs font-bold text-red-400 hover:text-red-300 outline-none border border-panel-inactive"
+                                            >
+                                                移除
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {formItem.imageUrl ? (
+                                        <ImageCropper
+                                            src={formItem.imageUrl}
+                                            crop={formItem.imageCrop}
+                                            aspectClassName="h-48"
+                                            onChange={(nextCrop) =>
+                                                setFormItem({ ...formItem, imageCrop: nextCrop })
+                                            }
+                                        />
+                                    ) : (
+                                        <div className="w-full h-48 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
+                                            <FaImage className="w-6 h-6 opacity-40" />
+                                            <span>尚未設定商品展示圖片</span>
+                                        </div>
                                     )}
                                 </div>
-
-                                {formItem.imageUrl ? (
-                                    <ImageCropper
-                                        src={formItem.imageUrl}
-                                        crop={formItem.imageCrop}
-                                        aspectClassName="h-48"
-                                        onChange={(nextCrop) =>
-                                            setFormItem({ ...formItem, imageCrop: nextCrop })
-                                        }
-                                    />
-                                ) : (
-                                    <div className="w-full h-48 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
-                                        <FaImage className="w-6 h-6 opacity-40" />
-                                        <span>尚未設定商品展示圖片</span>
-                                    </div>
-                                )}
-                            </div>
-                        )}
+                            )}
+                        </div>
 
                         <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-panel-base shrink-0">
                             <button
@@ -2079,7 +2359,8 @@ export default function ShopModal() {
                     </div>
                 </div>
             )}
-        <LightboxOverlay
+
+            <LightboxOverlay
                 src={lightboxImage?.src || null}
                 title={lightboxImage?.title}
                 onClose={() => setLightboxImage(null)}

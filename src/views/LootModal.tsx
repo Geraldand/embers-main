@@ -28,22 +28,35 @@ import {
     FaDiceD20,
     FaUnlock,
     FaLock,
-    FaFolderPlus,
-    FaFolderOpen,
-    FaFolder,
     FaRightLeft,
     FaHandHoldingHeart,
     FaStore,
-    FaGripVertical,
-    FaCheck,
-    FaCircleQuestion
+    FaMap,
+    FaLocationDot
 } from "react-icons/fa6";
-import { LootSource, LootItem } from "../components/StoryManager/types";
+import { LootSource, LootItem, LootMapPin } from "../components/StoryManager/types";
 import { useStoryData } from "../components/StoryManager/store";
-import { LEGACY_THEMES } from "../components/StoryManager/constants";
+import {
+    LEGACY_THEMES,
+    LOOT_PIN_ICONS,
+    LOOT_PIN_COLORS,
+    LOOT_PIN_REVEAL_RADII
+} from "../components/StoryManager/constants";
 import { compressImageFile } from "../components/StoryManager/ShopTab";
-import { pickLootScenarioSentence, ACTIVE_LOOT_STORAGE_KEY } from "../components/StoryManager/LootTab";
-import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, LightboxOverlay } from "../components/StoryManager/ImageCropper";
+import {
+    pickLootScenarioSentence,
+    ACTIVE_LOOT_STORAGE_KEY,
+    getLootSeenTimestamp,
+    markLootRevealsSeen
+} from "../components/StoryManager/LootTab";
+import {
+    ImageCropper,
+    CroppedImage,
+    DEFAULT_IMAGE_CROP,
+    LightboxOverlay
+} from "../components/StoryManager/ImageCropper";
+import { StorySelect, StorySelectOption } from "../components/StoryManager/StoryDropdown";
+import LootMapCanvas, { LootPinIcon } from "../components/StoryManager/LootMapCanvas";
 import { downloadFileFromString } from "../utils";
 
 const SHOP_EVENT_CHANNEL = "com.yourname.character-sheet-extension/shop-events";
@@ -57,16 +70,6 @@ interface TradeNotice {
     text: string;
 }
 
-interface CategoryTreeNode {
-    name: string;
-    fullPath: string;
-    parentPath: string;
-    depth: number;
-    items: LootItem[];
-    children: CategoryTreeNode[];
-    isHidden: boolean;
-}
-
 type SortMode = "default" | "rarity" | "value" | "weight";
 
 const RARITY_WEIGHT: Record<string, number> = {
@@ -78,6 +81,37 @@ const RARITY_WEIGHT: Record<string, number> = {
     legendary: 5,
     artifact: 6
 };
+
+const RARITY_COLORS: Record<string, string> = {
+    none: "text-white",
+    common: "text-slate-300",
+    uncommon: "text-emerald-400",
+    rare: "text-sky-400",
+    very_rare: "text-purple-400",
+    legendary: "text-amber-400",
+    artifact: "text-rose-500"
+};
+
+const RARITY_LABELS: Record<string, string> = {
+    none: "一般",
+    common: "普通",
+    uncommon: "非凡",
+    rare: "稀有",
+    very_rare: "極稀有",
+    legendary: "傳說",
+    artifact: "神器"
+};
+
+const INVENTORY_CATEGORIES = [
+    { id: "equipped", name: "裝備中", weight: 0 },
+    { id: "backpack", name: "背包", weight: 5 },
+    { id: "pouch", name: "囊袋", weight: 1 },
+    { id: "sack", name: "麻袋", weight: 0.5 },
+    { id: "quiver", name: "箭袋/弩矢匣", weight: 1 },
+    { id: "component_pouch", name: "材料包", weight: 2 },
+    { id: "magic", name: "魔法物品", weight: 0 },
+    { id: "other", name: "備用格", weight: 0 }
+];
 
 const processedLootTxIds = new Set<string>();
 
@@ -121,67 +155,14 @@ function playCoinDropSound() {
     } catch (e) {}
 }
 
-const RARITY_COLORS: Record<string, string> = {
-    none: "text-white",
-    common: "text-slate-300",
-    uncommon: "text-emerald-400",
-    rare: "text-sky-400",
-    very_rare: "text-purple-400",
-    legendary: "text-amber-400",
-    artifact: "text-rose-500"
-};
-
-const RARITY_LABELS: Record<string, string> = {
-    none: "一般",
-    common: "普通",
-    uncommon: "非凡",
-    rare: "稀有",
-    very_rare: "極稀有",
-    legendary: "傳說",
-    artifact: "神器"
-};
-
-const INVENTORY_CATEGORIES = [
-    { id: "equipped", name: "裝備中", weight: 0 },
-    { id: "backpack", name: "背包", weight: 5 },
-    { id: "pouch", name: "囊袋", weight: 1 },
-    { id: "sack", name: "麻袋", weight: 0.5 },
-    { id: "quiver", name: "箭袋/弩矢匣", weight: 1 },
-    { id: "component_pouch", name: "材料包", weight: 2 },
-    { id: "magic", name: "魔法物品", weight: 0 },
-    { id: "other", name: "備用格", weight: 0 }
-];
-
-// Normalize slash-separated category paths
-function normalizeSubCategoryPath(raw?: string): string {
-    if (!raw) return "";
-    return raw
-        .split("/")
-        .map(part => part.trim())
-        .filter(Boolean)
-        .join(" / ");
-}
-
-function getLeafName(path: string): string {
-    const parts = path.split(" / ");
-    return parts[parts.length - 1] || path;
-}
-
-function getParentPath(path: string): string {
-    const parts = path.split(" / ");
-    if (parts.length <= 1) return "";
-    return parts.slice(0, -1).join(" / ");
-}
-
-// Compact inline stepper with direct text input and fallback on blur
+// Minimal inline numeric stepper without heavy capsule chrome
 function InlineNumberInput({
     value,
     onChange,
     min = 0,
     max = 99999,
     fallbackValue = 0,
-    widthClass = "w-20",
-    heightClass = "h-7"
+    widthClass = "w-16"
 }: {
     value: number;
     onChange: (nextVal: number) => void;
@@ -189,7 +170,6 @@ function InlineNumberInput({
     max?: number;
     fallbackValue?: number;
     widthClass?: string;
-    heightClass?: string;
 }) {
     const [localStr, setLocalStr] = useState(value.toString());
     const [isFocused, setIsFocused] = useState(false);
@@ -226,12 +206,12 @@ function InlineNumberInput({
 
     return (
         <div
-            className={`flex items-center justify-between bg-black/40 rounded-full px-1 border border-white/15 shadow-sm ${widthClass} ${heightClass}`}
+            className={`flex items-center justify-between bg-black/20 rounded-lg px-0.5 h-7 border border-current/10 ${widthClass}`}
         >
             <button
                 type="button"
                 onClick={() => stepBy(-1)}
-                className="w-5 h-5 flex items-center justify-center font-bold text-gray-300 hover:text-white outline-none shrink-0"
+                className="w-5 h-5 flex items-center justify-center font-bold opacity-65 hover:opacity-100 outline-none shrink-0"
             >
                 -
             </button>
@@ -258,12 +238,12 @@ function InlineNumberInput({
                         e.currentTarget.blur();
                     }
                 }}
-                className="w-full min-w-0 bg-transparent text-center text-xs font-black text-white outline-none"
+                className="w-full min-w-0 bg-transparent text-center text-xs font-black outline-none"
             />
             <button
                 type="button"
                 onClick={() => stepBy(1)}
-                className="w-5 h-5 flex items-center justify-center font-bold text-gray-300 hover:text-white outline-none shrink-0"
+                className="w-5 h-5 flex items-center justify-center font-bold opacity-65 hover:opacity-100 outline-none shrink-0"
             >
                 +
             </button>
@@ -271,7 +251,7 @@ function InlineNumberInput({
     );
 }
 
-// Form field with left/right minus and plus buttons and direct typing
+// Form field with minus/plus buttons and direct input
 function FormNumberField({
     label,
     value,
@@ -378,7 +358,7 @@ function FormNumberField({
     );
 }
 
-// Read merged inventory items including flat keys written by the character sheet extension
+// Read merged inventory items and filter out empty stubs without a valid name
 function readTokenInventory(token: any): any[] {
     const meta = (token.metadata?.[META_ID] as any) || {};
     const fallbackData = (meta.inventory as any[]) || [];
@@ -403,7 +383,57 @@ function readTokenInventory(token: any): any[] {
             }
         }
     }
-    return Array.from(mergedMap.values());
+    return Array.from(mergedMap.values()).filter(
+        item =>
+            item &&
+            typeof item.name === "string" &&
+            item.name.trim().length > 0 &&
+            (item.quantity === undefined || Number(item.quantity) > 0)
+    );
+}
+
+interface PlayerTokenOption {
+    id: string;
+    name: string;
+    avatarUrl: string;
+}
+
+// Filter scene tokens to only editable player characters with fallback to editable sheet tokens
+function filterPlayerCharacterOptions(allItems: any[]): PlayerTokenOption[] {
+    const editableSheetTokens: Array<PlayerTokenOption & { isPlayerCat: boolean }> = [];
+
+    for (const item of allItems) {
+        const rawMeta = (item.metadata || {}) as Record<string, any>;
+        if (Object.keys(rawMeta).some(k => k.startsWith("eu.armindo.embers"))) continue;
+
+        const sheetMeta = rawMeta[META_ID] as Record<string, any> | undefined;
+        if (!sheetMeta || typeof sheetMeta !== "object") continue;
+
+        const perm = String(sheetMeta.sheetPermission || "edit");
+        if (perm !== "edit") continue;
+
+        const rawCat = String(sheetMeta.sheetCategory || "").trim().toLowerCase();
+        const isPlayerCat =
+            rawCat === "player" ||
+            rawCat === "pc" ||
+            rawCat === "party" ||
+            rawCat.includes("玩家") ||
+            rawCat.includes("主角") ||
+            rawCat.includes("小隊");
+
+        editableSheetTokens.push({
+            id: item.id,
+            name: item.text?.plainText || item.name || "未命名角色",
+            avatarUrl: item.image?.url || "",
+            isPlayerCat
+        });
+    }
+
+    const prioritized = editableSheetTokens.some(t => t.isPlayerCat)
+        ? editableSheetTokens.filter(t => t.isPlayerCat)
+        : editableSheetTokens;
+
+    return prioritized.map(({ id, name, avatarUrl }) => ({ id, name, avatarUrl }));
 }
 
 export default function LootModal() {
@@ -416,16 +446,25 @@ export default function LootModal() {
     const [selectedSourceId, setSelectedSourceId] = useState<string>(initialLootId);
     const [lootSearch, setLootSearch] = useState<string>("");
     const [lootSortMode, setLootSortMode] = useState<SortMode>("default");
-    const [collapsedBranches, setCollapsedBranches] = useState<Record<string, boolean>>({});
     const [invCategoryFilter, setInvCategoryFilter] = useState<string>("all");
     const [invSortMode, setInvSortMode] = useState<SortMode>("default");
     const [isWalletExpanded, setIsWalletExpanded] = useState<boolean>(false);
     const [logModalOpen, setLogModalOpen] = useState<boolean>(false);
     const [nowTimestamp, setNowTimestamp] = useState<number>(() => Date.now());
 
-    const [availableTokens, setAvailableTokens] = useState<{ id: string; name: string }[]>([]);
+    // Exploration map & pin selection state
+    const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+    const [isMapCollapsed, setIsMapCollapsed] = useState<boolean>(false);
+    const [newlyRevealedPinIds, setNewlyRevealedPinIds] = useState<Set<string>>(new Set());
+    const [pinEditorOpen, setPinEditorOpen] = useState<boolean>(false);
+    const [editingPin, setEditingPin] = useState<LootMapPin | null>(null);
+    const [formPin, setFormPin] = useState<Partial<LootMapPin>>({});
+    const [confirmDeletePinId, setConfirmDeletePinId] = useState<string | null>(null);
+
+    const [availableTokens, setAvailableTokens] = useState<PlayerTokenOption[]>([]);
     const [activeTokenId, setActiveTokenId] = useState<string | null>(null);
     const [activeTokenName, setActiveTokenName] = useState<string>("");
+    const [activeTokenAvatar, setActiveTokenAvatar] = useState<string>("");
     const [tokenCurrency, setTokenCurrency] = useState<{ cp: number; sp: number; ep: number; gp: number; pp: number }>({
         cp: 0,
         sp: 0,
@@ -441,50 +480,24 @@ export default function LootModal() {
     const [tradeNotices, setTradeNotices] = useState<TradeNotice[]>([]);
     const [scenarioSentence, setScenarioSentence] = useState<string>("正在搜尋線索...");
 
-    // Player Item Gift Modal state
+    // Player Gift Modals
     const [giftItemTarget, setGiftItemTarget] = useState<any | null>(null);
     const [giftRecipientId, setGiftRecipientId] = useState<string>("");
     const [giftQty, setGiftQty] = useState<number>(1);
-
-    // Direct Gold Gift Modal state
     const [goldGiftOpen, setGoldGiftOpen] = useState<boolean>(false);
     const [goldGiftTargetId, setGoldGiftTargetId] = useState<string>("");
     const [goldGiftAmount, setGoldGiftAmount] = useState<string>("1");
 
-    // DM Sub-Category Manager, Inline Creation & Drag-and-Drop states
-    const [subCatModalOpen, setSubCatModalOpen] = useState<boolean>(false);
-    const [newTopCatInput, setNewTopCatInput] = useState<string>("");
-    const [addingChildOfPath, setAddingChildOfPath] = useState<string | null>(null);
-    const [newChildCatInput, setNewChildCatInput] = useState<string>("");
-    const [inlineInsertSlotKey, setInlineInsertSlotKey] = useState<string | null>(null);
-    const [inlineInsertValue, setInlineInsertValue] = useState<string>("");
-    const [confirmDeleteCatPath, setConfirmDeleteCatPath] = useState<string | null>(null);
-
-    // Drag and drop state with anti-jitter caching
-    const [draggedEntity, setDraggedEntity] = useState<{
-        type: "category" | "item";
-        id: string;
-    } | null>(null);
-    const [dropIndicator, setDropIndicator] = useState<{
-        targetPath: string;
-        zone: "inside" | "before" | "after" | "outer";
-    } | null>(null);
-    const lastDropRef = useRef<{ targetPath: string; zone: string } | null>(null);
-    const gripArmedRef = useRef<boolean>(false);
-    const mainScrollContainerRef = useRef<HTMLDivElement | null>(null);
-    const modalScrollContainerRef = useRef<HTMLDivElement | null>(null);
-    const dragPointerYRef = useRef<number | null>(null);
-
     // Quick Move & Shop Import Modals
     const [movingItem, setMovingItem] = useState<LootItem | null>(null);
     const [moveTargetRegionId, setMoveTargetRegionId] = useState<string>("");
-    const [moveTargetSubCat, setMoveTargetSubCat] = useState<string>("");
+    const [moveTargetPinId, setMoveTargetPinId] = useState<string>("");
     const [shopImportOpen, setShopImportOpen] = useState<boolean>(false);
     const [importShopId, setImportShopId] = useState<string>("");
-    const [importTargetSubCat, setImportTargetSubCat] = useState<string>("");
+    const [importTargetPinId, setImportTargetPinId] = useState<string>("");
     const [selectedImportItemIds, setSelectedImportItemIds] = useState<Set<string>>(new Set());
 
-    // Item detail modal & DM item editor modal with tabs
+    // Item Detail & DM Item Editor Modals
     const [inspectingItem, setInspectingItem] = useState<{
         item: any;
         sourceLabel: string;
@@ -496,11 +509,29 @@ export default function LootModal() {
     const [formItem, setFormItem] = useState<Partial<LootItem>>({});
     const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
 
-    // Refs for file inputs
     const itemImageInputRef = useRef<HTMLInputElement | null>(null);
     const importItemsInputRef = useRef<HTMLInputElement | null>(null);
-    const importCategoryInputRef = useRef<HTMLInputElement | null>(null);
+    const quickMapUploadInputRef = useRef<HTMLInputElement | null>(null);
     const activeTokenIdRef = useRef<string | null>(null);
+    const knownRevealedPinsRef = useRef<Set<string> | null>(null);
+    const pinStripRef = useRef<HTMLDivElement | null>(null);
+    const pinButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+    const lootListRef = useRef<HTMLDivElement | null>(null);
+
+    // Smoothly scroll the selected location pill into view and reset loot list scroll
+    useEffect(() => {
+        if (selectedPinId) {
+            const targetBtn = pinButtonRefs.current[selectedPinId];
+            if (targetBtn) {
+                targetBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+            }
+        }
+        if (lootListRef.current) {
+            lootListRef.current.scrollTop = 0;
+        }
+    }, [selectedPinId]);
+    const source: LootSource | undefined =
+        loots.find(s => s.id === selectedSourceId) || loots.find(s => isGM || s.isVisible);
 
     useEffect(() => {
         activeTokenIdRef.current = activeTokenId;
@@ -513,67 +544,6 @@ export default function LootModal() {
         return () => window.clearInterval(timer);
     }, []);
 
-    // Update drop indicator only when target or zone actually changes to prevent render lag
-    const updateDropIndicatorThrottled = (
-        next: { targetPath: string; zone: "inside" | "before" | "after" | "outer" } | null
-    ) => {
-        const prev = lastDropRef.current;
-        if (!next && !prev) return;
-        if (next && prev && next.targetPath === prev.targetPath && next.zone === prev.zone) return;
-        lastDropRef.current = next;
-        setDropIndicator(next);
-    };
-
-    const clearDragState = () => {
-        gripArmedRef.current = false;
-        dragPointerYRef.current = null;
-        lastDropRef.current = null;
-        setDraggedEntity(null);
-        setDropIndicator(null);
-    };
-
-    // Enable smooth auto-scroll near top/bottom edges and wheel scrolling during active drag
-    useEffect(() => {
-        if (!draggedEntity) return;
-        let rafId: number;
-
-        const autoScrollStep = () => {
-            const clientY = dragPointerYRef.current;
-            const container = subCatModalOpen
-                ? modalScrollContainerRef.current
-                : mainScrollContainerRef.current;
-
-            if (clientY !== null && container) {
-                const rect = container.getBoundingClientRect();
-                const edgeThreshold = 46;
-                if (clientY < rect.top + edgeThreshold) {
-                    const intensity = Math.max(2, Math.round((rect.top + edgeThreshold - clientY) * 0.25));
-                    container.scrollTop -= intensity;
-                } else if (clientY > rect.bottom - edgeThreshold) {
-                    const intensity = Math.max(2, Math.round((clientY - (rect.bottom - edgeThreshold)) * 0.25));
-                    container.scrollTop += intensity;
-                }
-            }
-            rafId = requestAnimationFrame(autoScrollStep);
-        };
-
-        const handleGlobalWheel = (e: WheelEvent) => {
-            const container = subCatModalOpen
-                ? modalScrollContainerRef.current
-                : mainScrollContainerRef.current;
-            if (container) {
-                container.scrollTop += e.deltaY;
-            }
-        };
-
-        rafId = requestAnimationFrame(autoScrollStep);
-        window.addEventListener("wheel", handleGlobalWheel, { passive: true });
-        return () => {
-            cancelAnimationFrame(rafId);
-            window.removeEventListener("wheel", handleGlobalWheel);
-        };
-    }, [draggedEntity, subCatModalOpen]);
-
     const pushTradeNotice = (text: string) => {
         const id = `${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
         setTradeNotices(prev => [{ id, text }, ...prev].slice(0, 4));
@@ -582,21 +552,64 @@ export default function LootModal() {
         }, 3000);
     };
 
-    const source: LootSource | undefined =
-        loots.find(s => s.id === selectedSourceId) || loots.find(s => isGM || s.isVisible);
-
     useEffect(() => {
         if (source && !selectedSourceId) {
             setSelectedSourceId(source.id);
         }
         if (source) {
             setScenarioSentence(pickLootScenarioSentence(source));
+            knownRevealedPinsRef.current = null;
+
+            // Highlight any pins revealed since the player last viewed this region
+            if (!isGM) {
+                const lastSeen = getLootSeenTimestamp(source.id);
+                const freshIds = new Set(
+                    (source.mapPins || [])
+                        .filter(p => p.isRevealed && (p.revealedAt || 0) > lastSeen)
+                        .map(p => p.id)
+                );
+                setNewlyRevealedPinIds(freshIds);
+                if (freshIds.size > 0) {
+                    setIsMapCollapsed(false);
+                }
+                markLootRevealsSeen(source.id);
+            }
         }
-    }, [source?.id]);
+    }, [source?.id, isGM]);
+
+    // Detect live DM pin reveals while player has LootModal open and draw attention
+    useEffect(() => {
+        if (!source) return;
+        const revealedPins = (source.mapPins || []).filter(p => p.isRevealed);
+        const currentIds = new Set(revealedPins.map(p => p.id));
+
+        if (knownRevealedPinsRef.current === null) {
+            knownRevealedPinsRef.current = currentIds;
+            return;
+        }
+
+        const prevIds = knownRevealedPinsRef.current;
+        const justRevealed = revealedPins.filter(p => !prevIds.has(p.id));
+        knownRevealedPinsRef.current = currentIds;
+
+        if (!isGM && justRevealed.length > 0) {
+            setNewlyRevealedPinIds(prev => {
+                const next = new Set(prev);
+                justRevealed.forEach(p => next.add(p.id));
+                return next;
+            });
+            setIsMapCollapsed(false);
+            playItemInspectSound();
+            const names = justRevealed.map(p => p.name).join("、");
+            pushTradeNotice(`地圖發現新探索點：${names}`);
+            markLootRevealsSeen(source.id);
+        }
+    }, [source?.mapPins, isGM]);
 
     const syncFromTokenItem = (token: any) => {
         setActiveTokenId(token.id);
         setActiveTokenName(token.text?.plainText || token.name || "未命名角色");
+        setActiveTokenAvatar(token.image?.url || "");
         const meta = (token.metadata?.[META_ID] as any) || {};
         const rawCurr = token.metadata?.[CURR_ID] || meta.currency || { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 };
         setTokenCurrency({
@@ -617,17 +630,14 @@ export default function LootModal() {
         const allItems = await OBR.scene.items.getItems(
             i => (i.layer === "CHARACTER" || i.layer === "MOUNT") && i.type === "IMAGE"
         );
-        const tokenList = allItems
-            .filter(i => !(i.metadata && i.metadata["eu.armindo.embers/is-effect-token"]))
-            .map(i => ({
-                id: i.id,
-                name: (i as any).text?.plainText || i.name || "未命名角色"
-            }));
-        setAvailableTokens(tokenList);
+        const playerList = filterPlayerCharacterOptions(allItems);
+        setAvailableTokens(playerList);
 
         const selection = await OBR.player.getSelection();
         if (selection && selection.length === 1) {
-            const matched = allItems.find(i => i.id === selection[0]);
+            const matched = allItems.find(
+                i => i.id === selection[0] && playerList.some(p => p.id === i.id)
+            );
             if (matched) {
                 syncFromTokenItem(matched);
                 return;
@@ -635,15 +645,26 @@ export default function LootModal() {
         }
 
         if (preserveCurrent && activeTokenIdRef.current) {
-            const current = allItems.find(i => i.id === activeTokenIdRef.current);
+            const current = allItems.find(
+                i => i.id === activeTokenIdRef.current && playerList.some(p => p.id === i.id)
+            );
             if (current) {
                 syncFromTokenItem(current);
                 return;
             }
         }
 
+        if (playerList.length === 1) {
+            const onlyOne = allItems.find(i => i.id === playerList[0].id);
+            if (onlyOne) {
+                syncFromTokenItem(onlyOne);
+                return;
+            }
+        }
+
         setActiveTokenId(null);
         setActiveTokenName("");
+        setActiveTokenAvatar("");
         setTokenInventory([]);
     };
 
@@ -1066,21 +1087,173 @@ export default function LootModal() {
         setGoldGiftOpen(false);
     };
 
-    const handleRandomReveal = (targetSubCat?: string) => {
+    // Map Pin Management Handlers
+    const handleOpenNewPinModal = (x = 50, y = 50) => {
+        playClickSound();
+        setEditingPin(null);
+        setFormPin({
+            name: "",
+            x,
+            y,
+            iconKey: "chest",
+            color: "#fbbf24",
+            note: "",
+            revealRadius: 14,
+            isRevealed: false
+        });
+        setPinEditorOpen(true);
+    };
+
+    const handleOpenEditPinModal = (pin: LootMapPin) => {
+        playClickSound();
+        setEditingPin(pin);
+        setFormPin({ ...pin });
+        setPinEditorOpen(true);
+    };
+
+    const handleSavePin = () => {
+        if (!source || !formPin.name?.trim()) return;
+        playClickSound();
+        const now = Date.now();
+        const wasRevealed = Boolean(editingPin?.isRevealed);
+        const nextRevealed = Boolean(formPin.isRevealed);
+
+        const nextPin: LootMapPin = {
+            id: editingPin?.id || `pin-${now.toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            name: formPin.name.trim(),
+            x: typeof formPin.x === "number" ? formPin.x : 50,
+            y: typeof formPin.y === "number" ? formPin.y : 50,
+            iconKey: formPin.iconKey || "chest",
+            color: formPin.color || "#fbbf24",
+            note: formPin.note?.trim() || "",
+            revealRadius: typeof formPin.revealRadius === "number" ? formPin.revealRadius : 14,
+            isRevealed: nextRevealed,
+            revealedAt:
+                nextRevealed && !wasRevealed
+                    ? now
+                    : nextRevealed
+                    ? editingPin?.revealedAt || now
+                    : undefined
+        };
+
+        const currentPins = source.mapPins || [];
+        const updatedPins = editingPin
+            ? currentPins.map(p => (p.id === editingPin.id ? nextPin : p))
+            : [...currentPins, nextPin];
+
+        saveLoots(
+            loots.map(s => (s.id === source.id ? { ...s, mapPins: updatedPins } : s))
+        );
+        setSelectedPinId(nextPin.id);
+        setPinEditorOpen(false);
+        pushTradeNotice(editingPin ? `已更新探索點：${nextPin.name}` : `已新增探索點：${nextPin.name}`);
+    };
+
+    const handleMovePin = (pinId: string, x: number, y: number) => {
+        if (!source) return;
+        const updatedPins = (source.mapPins || []).map(p =>
+            p.id === pinId ? { ...p, x, y } : p
+        );
+        saveLoots(
+            loots.map(s => (s.id === source.id ? { ...s, mapPins: updatedPins } : s))
+        );
+    };
+
+    const handleToggleRevealPin = (pinId: string) => {
+        if (!source) return;
+        playClickSound();
+        const now = Date.now();
+        let targetName = "";
+        let nowRevealed = false;
+
+        const updatedPins = (source.mapPins || []).map(p => {
+            if (p.id !== pinId) return p;
+            targetName = p.name;
+            nowRevealed = !p.isRevealed;
+            return {
+                ...p,
+                isRevealed: nowRevealed,
+                revealedAt: nowRevealed ? now : undefined
+            };
+        });
+
+        saveLoots(
+            loots.map(s => (s.id === source.id ? { ...s, mapPins: updatedPins } : s))
+        );
+        pushTradeNotice(nowRevealed ? `已對玩家揭露探索點：${targetName}` : `已隱藏探索點：${targetName}`);
+    };
+
+    const handleDeletePin = (pinId: string) => {
+        if (!source) return;
+        playClickSound();
+        const updatedPins = (source.mapPins || []).filter(p => p.id !== pinId);
+        const updatedItems = source.items.map(item =>
+            item.pinId === pinId ? { ...item, pinId: undefined } : item
+        );
+        saveLoots(
+            loots.map(s =>
+                s.id === source.id ? { ...s, mapPins: updatedPins, items: updatedItems } : s
+            )
+        );
+        if (selectedPinId === pinId) setSelectedPinId(null);
+        setConfirmDeletePinId(null);
+        pushTradeNotice("已刪除探索點，原物品已移回一般發現物");
+    };
+    const handleToggleMapFog = () => {
+        if (!source) return;
+        const nextFog = !source.mapFogEnabled;
+        saveLoots(
+            loots.map(s => (s.id === source.id ? { ...s, mapFogEnabled: nextFog } : s))
+        );
+        pushTradeNotice(
+            nextFog
+                ? "已開啟地圖迷霧，僅顯示已揭露標記周圍區域"
+                : "已關閉地圖迷霧，顯示完整探索地圖"
+        );
+    };
+    const handleQuickMapUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file || !source) return;
+        try {
+            const compressed = await compressImageFile(file, 1280, 0.82);
+            saveLoots(
+                loots.map(s => (s.id === source.id ? { ...s, mapImageUrl: compressed } : s))
+            );
+            setIsMapCollapsed(false);
+            pushTradeNotice("已上傳探索地圖，點擊「新增標記」即可放置探索點");
+        } catch (err) {
+            pushTradeNotice("地圖上傳失敗");
+        } finally {
+            e.target.value = "";
+        }
+    };
+
+    const handleSelectPinWithAck = (pinId: string | null) => {
+        setSelectedPinId(pinId);
+        if (pinId && newlyRevealedPinIds.has(pinId)) {
+            setNewlyRevealedPinIds(prev => {
+                const next = new Set(prev);
+                next.delete(pinId);
+                return next;
+            });
+            if (source) markLootRevealsSeen(source.id);
+        }
+    };
+
+    // Random reveal or batch reveal scoped to current selected pin or entire region
+    const handleRandomReveal = () => {
         if (!source) return;
         playClickSound();
         const pool = source.items.filter(i => {
             if (i.isRevealed) return false;
             if (!i.isInfinite && i.quantity <= 0) return false;
-            if (targetSubCat !== undefined) {
-                const norm = normalizeSubCategoryPath(i.subCategory);
-                return norm === targetSubCat || norm.startsWith(`${targetSubCat} / `);
-            }
+            if (selectedPinId === "__UNASSIGNED__") return !i.pinId;
+            if (selectedPinId) return i.pinId === selectedPinId;
             return true;
         });
 
         if (pool.length === 0) {
-            pushTradeNotice("無未揭露物品");
+            pushTradeNotice("此範圍目前無未揭露物品");
             return;
         }
 
@@ -1117,331 +1290,33 @@ export default function LootModal() {
         pushTradeNotice(`揭露：${picked.name}`);
     };
 
-    const handleRevealAllInBranch = (reveal: boolean, targetSubCat?: string) => {
+    const handleBatchRevealScoped = (reveal: boolean) => {
         if (!source) return;
         playClickSound();
         const nextItems = source.items.map(i => {
-            if (targetSubCat !== undefined) {
-                const norm = normalizeSubCategoryPath(i.subCategory);
-                if (norm !== targetSubCat && !norm.startsWith(`${targetSubCat} / `)) {
-                    return i;
-                }
+            if (selectedPinId === "__UNASSIGNED__" && i.pinId) return i;
+            if (selectedPinId && selectedPinId !== "__UNASSIGNED__" && i.pinId !== selectedPinId) {
+                return i;
             }
             return { ...i, isRevealed: reveal };
         });
         saveLoots(loots.map(s => (s.id === source.id ? { ...s, items: nextItems } : s)));
-        pushTradeNotice(reveal ? "已全部揭露" : "已全部隱藏");
-    };
-
-    const handleToggleSubCatVisibility = (subCatPath: string) => {
-        if (!source) return;
-        playClickSound();
-        const currentHidden = new Set((source.hiddenSubCategories || []).map(normalizeSubCategoryPath));
-        if (currentHidden.has(subCatPath)) {
-            currentHidden.delete(subCatPath);
-        } else {
-            currentHidden.add(subCatPath);
-        }
-        saveLoots(
-            loots.map(s =>
-                s.id === source.id
-                    ? { ...s, hiddenSubCategories: Array.from(currentHidden) }
-                    : s
-            )
-        );
-    };
-
-    const createCategoryAt = (parentPath: string, rawLeafName: string, insertAfterPath?: string) => {
-        if (!source) return;
-        const cleanLeaf = rawLeafName.replaceAll("/", "").trim();
-        if (!cleanLeaf) return;
-
-        const existingSet = new Set((source.subCategories || []).map(normalizeSubCategoryPath));
-        let candidatePath = parentPath ? `${parentPath} / ${cleanLeaf}` : cleanLeaf;
-        let counter = 2;
-        while (existingSet.has(candidatePath)) {
-            candidatePath = parentPath ? `${parentPath} / ${cleanLeaf} (${counter++})` : `${cleanLeaf} (${counter++})`;
-        }
-
-        const nextList = (source.subCategories || []).map(normalizeSubCategoryPath);
-        if (insertAfterPath) {
-            const idx = nextList.indexOf(insertAfterPath);
-            if (idx !== -1) {
-                nextList.splice(idx + 1, 0, candidatePath);
-            } else {
-                nextList.push(candidatePath);
-            }
-        } else {
-            nextList.push(candidatePath);
-        }
-
-        saveLoots(
-            loots.map(s =>
-                s.id === source.id ? { ...s, subCategories: Array.from(new Set(nextList)) } : s
-            )
-        );
-        playClickSound();
-    };
-
-    const handleDeleteSubCategory = (subCatPath: string) => {
-        if (!source) return;
-        playClickSound();
-        const parentOfDeleted = getParentPath(subCatPath);
-        const isTargetOrDescendant = (p: string) => p === subCatPath || p.startsWith(`${subCatPath} / `);
-
-        const nextSubCats = (source.subCategories || [])
-            .map(normalizeSubCategoryPath)
-            .filter(c => !isTargetOrDescendant(c));
-        const nextHidden = (source.hiddenSubCategories || [])
-            .map(normalizeSubCategoryPath)
-            .filter(c => !isTargetOrDescendant(c));
-        const nextItems = source.items.map(i => {
-            const norm = normalizeSubCategoryPath(i.subCategory);
-            if (isTargetOrDescendant(norm)) {
-                return { ...i, subCategory: parentOfDeleted };
-            }
-            return i;
-        });
-
-        saveLoots(
-            loots.map(s =>
-                s.id === source.id
-                    ? {
-                          ...s,
-                          subCategories: nextSubCats,
-                          hiddenSubCategories: nextHidden,
-                          items: nextItems
-                      }
-                    : s
-            )
-        );
-        setConfirmDeleteCatPath(null);
-    };
-
-    const handleMoveCategoryTree = (
-        sourcePath: string,
-        newParentPath: string,
-        anchorSiblingPath?: string,
-        position?: "before" | "after"
-    ) => {
-        if (!source) return;
-        const normSource = normalizeSubCategoryPath(sourcePath);
-        const normNewParent = normalizeSubCategoryPath(newParentPath);
-
-        if (!normSource) return;
-        if (normNewParent === normSource || normNewParent.startsWith(`${normSource} / `)) {
-            return;
-        }
-
-        const leafName = getLeafName(normSource);
-        const currentParent = getParentPath(normSource);
-        let newRootPath = normNewParent ? `${normNewParent} / ${leafName}` : leafName;
-
-        const existingPaths = (source.subCategories || []).map(normalizeSubCategoryPath);
-        if (currentParent !== normNewParent) {
-            const existingSet = new Set(existingPaths);
-            let counter = 2;
-            while (existingSet.has(newRootPath)) {
-                newRootPath = normNewParent
-                    ? `${normNewParent} / ${leafName} (${counter++})`
-                    : `${leafName} (${counter++})`;
-            }
-        }
-
-        const remapPath = (p: string): string => {
-            const norm = normalizeSubCategoryPath(p);
-            if (norm === normSource) return newRootPath;
-            if (norm.startsWith(`${normSource} / `)) {
-                return `${newRootPath}${norm.slice(normSource.length)}`;
-            }
-            return norm;
-        };
-
-        const isMovingBranch = (p: string) => p === normSource || p.startsWith(`${normSource} / `);
-        const remainingPaths = existingPaths.filter(p => !isMovingBranch(p));
-        const movedPaths = existingPaths.filter(isMovingBranch).map(remapPath);
-
-        const ancestorsToEnsure: string[] = [];
-        if (normNewParent) {
-            const parts = normNewParent.split(" / ");
-            let acc = "";
-            for (const part of parts) {
-                acc = acc ? `${acc} / ${part}` : part;
-                if (!remainingPaths.includes(acc) && !movedPaths.includes(acc)) {
-                    ancestorsToEnsure.push(acc);
-                }
-            }
-        }
-
-        let orderedSubCats = [...remainingPaths, ...ancestorsToEnsure];
-        if (anchorSiblingPath && (position === "before" || position === "after")) {
-            const remappedAnchor = remapPath(anchorSiblingPath);
-            const anchorIdx = orderedSubCats.indexOf(remappedAnchor);
-            if (anchorIdx !== -1) {
-                const insertIdx = position === "before" ? anchorIdx : anchorIdx + 1;
-                orderedSubCats.splice(insertIdx, 0, ...movedPaths);
-            } else {
-                orderedSubCats.push(...movedPaths);
-            }
-        } else {
-            orderedSubCats.push(...movedPaths);
-        }
-
-        const nextHidden = (source.hiddenSubCategories || []).map(remapPath);
-        const nextItems = source.items.map(item => ({
-            ...item,
-            subCategory: remapPath(item.subCategory || "")
-        }));
-
-        saveLoots(
-            loots.map(s =>
-                s.id === source.id
-                    ? {
-                          ...s,
-                          subCategories: Array.from(new Set(orderedSubCats)),
-                          hiddenSubCategories: Array.from(new Set(nextHidden)),
-                          items: nextItems
-                      }
-                    : s
-            )
-        );
-        playClickSound();
-    };
-
-    const handleDropItemToCategory = (itemId: string, targetCategoryPath: string) => {
-        if (!source) return;
-        const normTarget = normalizeSubCategoryPath(targetCategoryPath);
-        const targetItem = source.items.find(i => i.id === itemId);
-        if (!targetItem) return;
-        if (normalizeSubCategoryPath(targetItem.subCategory) === normTarget) return;
-
-        const nextItems = source.items.map(i =>
-            i.id === itemId ? { ...i, subCategory: normTarget } : i
-        );
-        saveLoots(loots.map(s => (s.id === source.id ? { ...s, items: nextItems } : s)));
-        playClickSound();
-        pushTradeNotice(`已移至${normTarget ? getLeafName(normTarget) : "一般發現物"}`);
-    };
-
-    const handleExportSingleCategory = (categoryPath: string) => {
-        if (!source) return;
-        playClickSound();
-        const normCat = normalizeSubCategoryPath(categoryPath);
-        const leafName = getLeafName(normCat);
-
-        const descendantSubCats = (source.subCategories || [])
-            .map(normalizeSubCategoryPath)
-            .filter(c => c.startsWith(`${normCat} / `))
-            .map(c => c.slice(normCat.length + 3));
-
-        const categoryItems = (source.items || [])
-            .filter(i => {
-                const normItemCat = normalizeSubCategoryPath(i.subCategory);
-                return normItemCat === normCat || normItemCat.startsWith(`${normCat} / `);
-            })
-            .map(i => {
-                const normItemCat = normalizeSubCategoryPath(i.subCategory);
-                const relSub = normItemCat === normCat ? "" : normItemCat.slice(normCat.length + 3);
-                return {
-                    ...i,
-                    subCategory: relSub
-                };
-            });
-
-        const exportPayload = {
-            categoryName: leafName,
-            subCategories: descendantSubCats,
-            items: categoryItems
-        };
-
-        downloadFileFromString(JSON.stringify(exportPayload, null, 2), `${leafName}_分類.json`);
-    };
-
-    const handleImportCategoryFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file || !source) return;
-
-        const reader = new FileReader();
-        reader.onload = (event) => {
-            try {
-                const json = JSON.parse(event.target?.result as string);
-                const subSet = new Set((source.subCategories || []).map(normalizeSubCategoryPath));
-
-                if (json && typeof json === "object" && !Array.isArray(json) && Array.isArray(json.items)) {
-                    const baseName = (json.categoryName || "匯入分類").toString().replaceAll("/", "").trim();
-                    let basePath = baseName;
-                    let counter = 2;
-                    while (subSet.has(basePath)) {
-                        basePath = `${baseName} (${counter++})`;
-                    }
-
-                    subSet.add(basePath);
-                    if (Array.isArray(json.subCategories)) {
-                        json.subCategories.forEach((rel: any) => {
-                            const normRel = normalizeSubCategoryPath(String(rel || ""));
-                            if (normRel) subSet.add(`${basePath} / ${normRel}`);
-                        });
-                    }
-
-                    const importedItems: LootItem[] = json.items.map((raw: any) => {
-                        const normRel = normalizeSubCategoryPath(raw.subCategory);
-                        const fullSub = normRel ? `${basePath} / ${normRel}` : basePath;
-                        subSet.add(fullSub);
-                        return {
-                            id: Date.now().toString(36) + Math.random().toString(36).substring(2, 7),
-                            name: raw.name || "未命名戰利品",
-                            description: raw.description || "",
-                            imageUrl: raw.imageUrl || "",
-                            imageCrop: raw.imageCrop || { ...DEFAULT_IMAGE_CROP },
-                            subCategory: fullSub,
-                            weight: Number(raw.weight) || 0,
-                            cost: Number(raw.cost) || 0,
-                            rarity: raw.rarity || "none",
-                            category: raw.category || "backpack",
-                            quantity: Number(raw.quantity) ?? 1,
-                            isInfinite: Boolean(raw.isInfinite),
-                            isRevealed: Boolean(raw.isRevealed),
-                            isCurrency: Boolean(raw.isCurrency)
-                        };
-                    });
-
-                    saveLoots(
-                        loots.map(s =>
-                            s.id === source.id
-                                ? {
-                                      ...s,
-                                      subCategories: Array.from(subSet),
-                                      items: [...s.items, ...importedItems]
-                                  }
-                                : s
-                        )
-                    );
-                    pushTradeNotice(`已匯入分類「${baseName}」`);
-                }
-            } catch (err) {
-                pushTradeNotice("分類檔案格式錯誤");
-            }
-        };
-        reader.readAsText(file);
-        e.target.value = "";
+        pushTradeNotice(reveal ? "已揭露目前範圍所有物品" : "已隱藏目前範圍所有物品");
     };
 
     const handleConfirmMoveItem = () => {
         if (!source || !movingItem) return;
         playClickSound();
         const targetRegId = moveTargetRegionId || source.id;
-        const normalizedSub = normalizeSubCategoryPath(moveTargetSubCat);
-        const updatedItem: LootItem = { ...movingItem, subCategory: normalizedSub };
+        const nextPinId = moveTargetPinId || undefined;
+        const updatedItem: LootItem = { ...movingItem, pinId: nextPinId };
 
         if (targetRegId === source.id) {
-            const subSet = new Set((source.subCategories || []).map(normalizeSubCategoryPath));
-            if (normalizedSub) subSet.add(normalizedSub);
             saveLoots(
                 loots.map(s =>
                     s.id === source.id
                         ? {
                               ...s,
-                              subCategories: Array.from(subSet),
                               items: s.items.map(i => (i.id === movingItem.id ? updatedItem : i))
                           }
                         : s
@@ -1454,11 +1329,8 @@ export default function LootModal() {
                         return { ...s, items: s.items.filter(i => i.id !== movingItem.id) };
                     }
                     if (s.id === targetRegId) {
-                        const subSet = new Set((s.subCategories || []).map(normalizeSubCategoryPath));
-                        if (normalizedSub) subSet.add(normalizedSub);
                         return {
                             ...s,
-                            subCategories: Array.from(subSet),
                             items: [...s.items, updatedItem]
                         };
                     }
@@ -1476,31 +1348,24 @@ export default function LootModal() {
         const targetShop = shops.find(s => s.id === importShopId);
         if (!targetShop) return;
 
-        const normalizedSub = normalizeSubCategoryPath(importTargetSubCat);
+        const targetPin = importTargetPinId || undefined;
         const pool = [...(targetShop.items || []), ...(targetShop.boughtItems || [])];
         const clonedItems: LootItem[] = pool
             .filter(i => selectedImportItemIds.has(i.id))
             .map(i => ({
                 ...i,
                 id: Date.now().toString(36) + Math.random().toString(36).substring(2, 6),
-                subCategory: normalizedSub,
+                pinId: targetPin,
                 quantity: 1,
                 isRevealed: false,
                 isInfinite: false,
                 isCurrency: false
             }));
 
-        const subSet = new Set((source.subCategories || []).map(normalizeSubCategoryPath));
-        if (normalizedSub) subSet.add(normalizedSub);
-
         saveLoots(
             loots.map(s =>
                 s.id === source.id
-                    ? {
-                          ...s,
-                          subCategories: Array.from(subSet),
-                          items: [...s.items, ...clonedItems]
-                      }
+                    ? { ...s, items: [...s.items, ...clonedItems] }
                     : s
             )
         );
@@ -1512,14 +1377,14 @@ export default function LootModal() {
     const handleSaveLootItem = () => {
         if (!source || !formItem.name?.trim()) return;
         playClickSound();
-        const normalizedSub = normalizeSubCategoryPath(formItem.subCategory);
         const newItem: LootItem = {
             id: editingItem?.id || Date.now().toString(36),
             name: formItem.name.trim(),
             description: formItem.description || "",
             imageUrl: formItem.imageUrl || "",
             imageCrop: formItem.imageCrop || { ...DEFAULT_IMAGE_CROP },
-            subCategory: normalizedSub,
+            pinId: formItem.pinId || undefined,
+            subCategory: formItem.subCategory || "",
             weight: Number(formItem.weight) || 0,
             cost: Number(formItem.cost) || 0,
             rarity: formItem.rarity || "none",
@@ -1530,20 +1395,13 @@ export default function LootModal() {
             isCurrency: Boolean(formItem.isCurrency)
         };
 
-        const subSet = new Set((source.subCategories || []).map(normalizeSubCategoryPath));
-        if (normalizedSub) subSet.add(normalizedSub);
-
         saveLoots(
             loots.map(s => {
                 if (s.id !== source.id) return s;
                 const updated = editingItem
                     ? s.items.map(i => (i.id === editingItem.id ? newItem : i))
                     : [...s.items, newItem];
-                return {
-                    ...s,
-                    subCategories: Array.from(subSet),
-                    items: updated
-                };
+                return { ...s, items: updated };
             })
         );
         setItemEditorOpen(false);
@@ -1563,13 +1421,18 @@ export default function LootModal() {
             try {
                 const json = JSON.parse(event.target?.result as string);
                 if (Array.isArray(json)) {
+                    const targetPin =
+                        selectedPinId && selectedPinId !== "__UNASSIGNED__"
+                            ? selectedPinId
+                            : undefined;
                     const imported: LootItem[] = json.map((raw: any) => ({
                         id: Date.now().toString(36) + Math.random().toString(36).substring(2, 7),
                         name: raw.name || "未命名戰利品",
                         description: raw.description || "",
                         imageUrl: raw.imageUrl || "",
                         imageCrop: raw.imageCrop || { ...DEFAULT_IMAGE_CROP },
-                        subCategory: normalizeSubCategoryPath(raw.subCategory),
+                        pinId: raw.pinId || targetPin,
+                        subCategory: raw.subCategory || "",
                         weight: Number(raw.weight) || 0,
                         cost: Number(raw.cost) || 0,
                         rarity: raw.rarity || "none",
@@ -1579,19 +1442,9 @@ export default function LootModal() {
                         isRevealed: Boolean(raw.isRevealed),
                         isCurrency: Boolean(raw.isCurrency)
                     }));
-                    const subSet = new Set((source.subCategories || []).map(normalizeSubCategoryPath));
-                    imported.forEach(i => {
-                        if (i.subCategory) subSet.add(i.subCategory);
-                    });
                     saveLoots(
                         loots.map(s =>
-                            s.id === source.id
-                                ? {
-                                      ...s,
-                                      subCategories: Array.from(subSet),
-                                      items: [...s.items, ...imported]
-                                  }
-                                : s
+                            s.id === source.id ? { ...s, items: [...s.items, ...imported] } : s
                         )
                     );
                     pushTradeNotice(`已匯入 ${imported.length} 件戰利品`);
@@ -1659,86 +1512,43 @@ export default function LootModal() {
     }
 
     const themeObj = LEGACY_THEMES[source.themeId || "panel"] || LEGACY_THEMES.panel;
-    const hiddenSubCatsSet = new Set((source.hiddenSubCategories || []).map(normalizeSubCategoryPath));
+    const allPins = source.mapPins || [];
+    const visiblePins = isGM ? allPins : allPins.filter(p => p.isRevealed);
+    const revealedPinIdSet = new Set(allPins.filter(p => p.isRevealed).map(p => p.id));
+    const pinLookup = new Map<string, LootMapPin>(allPins.map(p => [p.id, p]));
+    const activePinObj =
+        selectedPinId && selectedPinId !== "__UNASSIGNED__"
+            ? pinLookup.get(selectedPinId) || null
+            : null;
 
-    const isPathHiddenForPlayer = (path: string): boolean => {
-        if (!path) return false;
-        const parts = path.split(" / ").filter(Boolean);
-        let acc = "";
-        for (const p of parts) {
-            acc = acc ? `${acc} / ${p}` : p;
-            if (hiddenSubCatsSet.has(acc) || hiddenSubCatsSet.has(p)) return true;
-        }
-        return false;
-    };
+    // Filter items by visibility, pin scope, and search keyword
+    const visibleAllItems = (source.items || []).filter(item => {
+        if (isGM) return true;
+        if (!item.isRevealed) return false;
+        if (item.pinId && !revealedPinIdSet.has(item.pinId)) return false;
+        return true;
+    });
 
-    const allSubCatPathsSet = new Set<string>();
-    const addWithAncestors = (rawPath: string) => {
-        const norm = normalizeSubCategoryPath(rawPath);
-        if (!norm) return;
-        const parts = norm.split(" / ");
-        let acc = "";
-        for (const part of parts) {
-            acc = acc ? `${acc} / ${part}` : part;
-            allSubCatPathsSet.add(acc);
-        }
-    };
-
-    (source.subCategories || []).forEach(addWithAncestors);
-    (source.items || []).forEach(i => addWithAncestors(i.subCategory || ""));
-    const orderedSubCatPaths = Array.from(allSubCatPathsSet);
-
-    const matchingItems = (source.items || [])
-        .filter(i => (isGM ? true : i.isRevealed && !isPathHiddenForPlayer(normalizeSubCategoryPath(i.subCategory))))
-        .filter(i =>
-            lootSearch.trim() === ""
-                ? true
-                : i.name.toLowerCase().includes(lootSearch.trim().toLowerCase()) ||
-                  (i.description || "").toLowerCase().includes(lootSearch.trim().toLowerCase())
-        );
-
-    const rootItems = sortItemsList(
-        matchingItems.filter(i => normalizeSubCategoryPath(i.subCategory) === ""),
+    const scopedLootItems = sortItemsList(
+        visibleAllItems
+            .filter(item => {
+                if (selectedPinId === "__UNASSIGNED__") return !item.pinId;
+                if (selectedPinId) return item.pinId === selectedPinId;
+                return true;
+            })
+            .filter(item =>
+                lootSearch.trim() === ""
+                    ? true
+                    : item.name.toLowerCase().includes(lootSearch.trim().toLowerCase()) ||
+                      (item.description || "").toLowerCase().includes(lootSearch.trim().toLowerCase())
+            ),
         lootSortMode,
         false
     );
 
-    const nodeMap = new Map<string, CategoryTreeNode>();
-    for (const path of orderedSubCatPaths) {
-        if (!isGM && isPathHiddenForPlayer(path)) continue;
-        const parts = path.split(" / ");
-        nodeMap.set(path, {
-            name: parts[parts.length - 1],
-            fullPath: path,
-            parentPath: parts.slice(0, -1).join(" / "),
-            depth: parts.length - 1,
-            items: sortItemsList(
-                matchingItems.filter(i => normalizeSubCategoryPath(i.subCategory) === path),
-                lootSortMode,
-                false
-            ),
-            children: [],
-            isHidden: hiddenSubCatsSet.has(path)
-        });
-    }
-
-    const rootCategoryNodes: CategoryTreeNode[] = [];
-    for (const node of nodeMap.values()) {
-        if (node.parentPath && nodeMap.has(node.parentPath)) {
-            nodeMap.get(node.parentPath)!.children.push(node);
-        } else {
-            rootCategoryNodes.push(node);
-        }
-    }
-
-    const hasAnyVisibleInSubtree = (node: CategoryTreeNode): boolean => {
-        if (node.items.length > 0) return true;
-        return node.children.some(hasAnyVisibleInSubtree);
-    };
-
-    const visibleRootCategoryNodes = isGM
-        ? rootCategoryNodes
-        : rootCategoryNodes.filter(hasAnyVisibleInSubtree);
+    const unassignedCount = visibleAllItems.filter(i => !i.pinId).length;
+    const allScopedRevealed =
+        scopedLootItems.length > 0 && scopedLootItems.every(i => i.isRevealed);
 
     const filteredInventory = sortItemsList(
         tokenInventory.filter(i => (invCategoryFilter === "all" ? true : i.category === invCategoryFilter)),
@@ -1746,873 +1556,74 @@ export default function LootModal() {
         true
     );
 
-    // Render hover-activated dashed-border inline category creator slot
-    const renderDashedAddCategorySlot = (slotKey: string, parentPath: string, insertAfterPath?: string, label = "新增分類") => {
-        if (!isGM) return null;
-        const isEditingThisSlot = inlineInsertSlotKey === slotKey;
+    // Unified StorySelect option lists
+    const playerSelectOptions: StorySelectOption[] = availableTokens.map(t => ({
+        value: t.id,
+        label: t.name,
+        avatarUrl: t.avatarUrl
+    }));
 
-        if (isEditingThisSlot) {
-            return (
-                <div className="flex items-center gap-1.5 my-1 px-1">
-                    <input
-                        autoFocus
-                        type="text"
-                        value={inlineInsertValue}
-                        onChange={(e) => setInlineInsertValue(e.target.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                                e.preventDefault();
-                                createCategoryAt(parentPath, inlineInsertValue, insertAfterPath);
-                                setInlineInsertSlotKey(null);
-                                setInlineInsertValue("");
-                            } else if (e.key === "Escape") {
-                                setInlineInsertSlotKey(null);
-                                setInlineInsertValue("");
-                            }
-                        }}
-                        placeholder="輸入分類名稱..."
-                        className="flex-1 bg-black/45 text-white text-xs font-bold rounded-xl px-3 py-1.5 outline-none border border-panel-active"
-                    />
-                    <button
-                        type="button"
-                        onClick={() => {
-                            createCategoryAt(parentPath, inlineInsertValue, insertAfterPath);
-                            setInlineInsertSlotKey(null);
-                            setInlineInsertValue("");
-                        }}
-                        className="p-1.5 rounded-lg bg-panel-active text-white outline-none"
-                    >
-                        <FaCheck className="w-3 h-3" />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setInlineInsertSlotKey(null);
-                            setInlineInsertValue("");
-                        }}
-                        className="p-1.5 rounded-lg bg-black/40 text-gray-300 hover:text-white outline-none"
-                    >
-                        <FaXmark className="w-3 h-3" />
-                    </button>
-                </div>
-            );
-        }
+    const otherPlayerOptions: StorySelectOption[] = availableTokens
+        .filter(t => t.id !== activeTokenId)
+        .map(t => ({
+            value: t.id,
+            label: t.name,
+            avatarUrl: t.avatarUrl
+        }));
 
-        return (
-            <div
-                onClick={() => {
-                    playClickSound();
-                    setInlineInsertSlotKey(slotKey);
-                    setInlineInsertValue("");
-                }}
-                className="group/slot py-0.5 cursor-pointer select-none"
-            >
-                <div className="h-2 group-hover/slot:h-7 rounded-xl border border-dashed border-transparent group-hover/slot:border-panel-active/80 group-hover/slot:bg-panel-active/10 flex items-center justify-center gap-1.5 text-[11px] font-bold text-transparent group-hover/slot:text-[#bb99ff] transition-all duration-150 overflow-hidden">
-                    <FaCirclePlus className="w-3 h-3 shrink-0" />
-                    <span>{label}</span>
-                </div>
-            </div>
-        );
-    };
+    const invLocationOptions: StorySelectOption[] = [
+        { value: "all", label: "全部位置" },
+        ...INVENTORY_CATEGORIES.map(c => ({ value: c.id, label: c.name }))
+    ];
 
-    // Render single loot item card with grip-restricted drag and clean drag image
-    const renderLootItemCard = (item: LootItem) => {
-        const isDepleted = !item.isInfinite && item.quantity <= 0;
-        const qty = takeQuantities[item.id] || 1;
-        const isBeingDragged = draggedEntity?.type === "item" && draggedEntity.id === item.id;
+    const raritySelectOptions: StorySelectOption[] = Object.entries(RARITY_LABELS).map(([k, v]) => ({
+        value: k,
+        label: `稀有度：${v}`,
+        colorClass: RARITY_COLORS[k]
+    }));
 
-        return (
-            <div
-                key={item.id}
-                draggable={isGM}
-                onDragStart={(e) => {
-                    if (!isGM || !gripArmedRef.current) {
-                        e.preventDefault();
-                        return;
-                    }
-                    e.stopPropagation();
-                    setDraggedEntity({ type: "item", id: item.id });
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setDragImage(e.currentTarget, 24, 24);
-                }}
-                onDragEnd={clearDragState}
-                onClick={() => {
-                    playItemInspectSound();
-                    setInspectingItem({
-                        item,
-                        sourceLabel: item.subCategory ? `${source.name} | ${item.subCategory}` : source.name
-                    });
-                }}
-                className={`group shrink-0 flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-black/25 border border-current/10 hover:border-current/30 cursor-pointer ${
-                    isDepleted && !isGM ? "opacity-50" : ""
-                } ${!item.isRevealed ? "opacity-75 border-dashed" : ""} ${
-                    isBeingDragged ? "opacity-35" : ""
-                }`}
-            >
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                    {isGM && (
-                        <div
-                            onMouseDown={() => {
-                                gripArmedRef.current = true;
-                            }}
-                            onMouseUp={() => {
-                                gripArmedRef.current = false;
-                            }}
-                            onClick={(e) => e.stopPropagation()}
-                            className="cursor-grab active:cursor-grabbing opacity-45 hover:opacity-100 p-1 shrink-0"
-                            title="拖曳移動"
-                        >
-                            <FaGripVertical className="w-3.5 h-3.5" />
-                        </div>
-                    )}
+    const itemCatSelectOptions: StorySelectOption[] = INVENTORY_CATEGORIES.map(c => ({
+        value: c.id,
+        label: `背包位置：${c.name}`
+    }));
 
-                    {item.imageUrl && (
-                        <CroppedImage
-                            src={item.imageUrl}
-                            alt={item.name}
-                            crop={item.imageCrop}
-                            containerClassName="w-11 h-11 rounded-xl shrink-0 border border-white/15 bg-black/30"
-                        />
-                    )}
+    const currentRegionPinOptions: StorySelectOption[] = [
+        { value: "", label: "所屬探索點：一般發現物" },
+        ...allPins.map(p => ({
+            value: p.id,
+            label: `探索點：${p.name}`,
+            dotColor: p.color || "#bb99ff"
+        }))
+    ];
 
-                    <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                            {isGM && !item.isRevealed && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-600 text-white font-bold">
-                                    未揭露
-                                </span>
-                            )}
-                            {item.isCurrency && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 font-bold">
-                                    貨幣
-                                </span>
-                            )}
-                            {item.isInfinite && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30 font-bold">
-                                    無限
-                                </span>
-                            )}
-                            <span className={`font-bold text-sm sm:text-base truncate ${RARITY_COLORS[item.rarity || "none"]}`}>
-                                {item.name}
-                            </span>
-                            {isDepleted && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/30 text-red-300 font-bold">
-                                    已取完
-                                </span>
-                            )}
-                        </div>
+    const moveRegionOptions: StorySelectOption[] = loots.map(reg => ({
+        value: reg.id,
+        label: `地區：${reg.name}`
+    }));
 
-                        <div className="flex items-center gap-2 text-xs font-bold opacity-80 mt-0.5">
-                            <span className="text-amber-400">{Number(item.cost || 0).toFixed(2)} GP</span>
-                            <span>•</span>
-                            <span>{item.weight || 0} lb</span>
-                            <span>•</span>
-                            <span>{item.isInfinite ? "無限" : `剩餘：${item.quantity}`}</span>
-                        </div>
-                        {item.description && (
-                            <p className="text-xs opacity-70 line-clamp-1 mt-0.5">{item.description}</p>
-                        )}
-                    </div>
-                </div>
+    const moveTargetRegionObj = loots.find(r => r.id === (moveTargetRegionId || source.id));
+    const moveTargetPinOptions: StorySelectOption[] = [
+        { value: "", label: "放入一般發現物" },
+        ...(moveTargetRegionObj?.mapPins || []).map(p => ({
+            value: p.id,
+            label: `探索點：${p.name}`,
+            dotColor: p.color || "#bb99ff"
+        }))
+    ];
 
-                {/* Right Item Controls */}
-                <div onClick={(e) => e.stopPropagation()} className="flex items-center gap-1.5 shrink-0">
-                    {isGM ? (
-                        <div className="flex flex-col items-end gap-1.5 shrink-0">
-                            {!item.isInfinite && (
-                                <InlineNumberInput
-                                    value={item.quantity}
-                                    min={0}
-                                    max={99999}
-                                    fallbackValue={item.quantity}
-                                    widthClass="w-[96px]"
-                                    heightClass="h-7"
-                                    onChange={(nextQty) =>
-                                        saveLoots(
-                                            loots.map(s =>
-                                                s.id === source.id
-                                                    ? {
-                                                          ...s,
-                                                          items: s.items.map(i =>
-                                                              i.id === item.id ? { ...i, quantity: nextQty } : i
-                                                          )
-                                                      }
-                                                    : s
-                                            )
-                                        )
-                                    }
-                                />
-                            )}
-                            <div className="flex items-center justify-between w-[96px] h-7 bg-black/40 rounded-full px-1.5 border border-white/15 shadow-sm">
-                                <button
-                                    onClick={() =>
-                                        saveLoots(
-                                            loots.map(s =>
-                                                s.id === source.id
-                                                    ? {
-                                                          ...s,
-                                                          items: s.items.map(i =>
-                                                              i.id === item.id ? { ...i, isRevealed: !i.isRevealed } : i
-                                                          )
-                                                      }
-                                                    : s
-                                            )
-                                        )
-                                    }
-                                    className={`w-5 h-5 flex items-center justify-center outline-none ${
-                                        item.isRevealed ? "text-panel-active" : "text-gray-400 hover:text-white"
-                                    }`}
-                                    title={item.isRevealed ? "已揭露" : "點擊揭露"}
-                                >
-                                    {item.isRevealed ? <FaEye className="w-3 h-3" /> : <FaEyeSlash className="w-3 h-3" />}
-                                </button>
-                                <button
-                                    onClick={() => {
-                                        playClickSound();
-                                        setMovingItem(item);
-                                        setMoveTargetRegionId(source.id);
-                                        setMoveTargetSubCat(normalizeSubCategoryPath(item.subCategory));
-                                    }}
-                                    className="w-5 h-5 flex items-center justify-center text-sky-300 hover:text-white outline-none"
-                                    title="移動分類"
-                                >
-                                    <FaRightLeft className="w-3 h-3" />
-                                </button>
-                                <button
-                                    onClick={() => {
-                                        setEditingItem(item);
-                                        setItemEditTab("basic");
-                                        setFormItem(item);
-                                        setItemEditorOpen(true);
-                                        playClickSound();
-                                    }}
-                                    className="w-5 h-5 flex items-center justify-center text-gray-300 hover:text-white outline-none"
-                                    title="編輯"
-                                >
-                                    <FaPencil className="w-3 h-3" />
-                                </button>
-                                <button
-                                    onClick={() =>
-                                        confirmDeleteItemId === item.id
-                                            ? saveLoots(
-                                                  loots.map(s =>
-                                                      s.id === source.id
-                                                          ? { ...s, items: s.items.filter(i => i.id !== item.id) }
-                                                          : s
-                                                  )
-                                              )
-                                            : setConfirmDeleteItemId(item.id)
-                                    }
-                                    onMouseLeave={() => setConfirmDeleteItemId(null)}
-                                    className={`w-5 h-5 flex items-center justify-center outline-none ${
-                                        confirmDeleteItemId === item.id ? "text-red-400" : "text-gray-300 hover:text-red-400"
-                                    }`}
-                                    title="刪除"
-                                >
-                                    {confirmDeleteItemId === item.id ? (
-                                        <FaXmark className="w-3 h-3" />
-                                    ) : (
-                                        <FaTrash className="w-3 h-3" />
-                                    )}
-                                </button>
-                            </div>
-                        </div>
-                    ) : (
-                        <>
-                            {!isDepleted && !item.isInfinite && item.quantity > 1 && (
-                                <InlineNumberInput
-                                    value={qty}
-                                    min={1}
-                                    max={item.quantity}
-                                    fallbackValue={1}
-                                    widthClass="w-16 sm:w-20"
-                                    heightClass="h-7"
-                                    onChange={(nextQty) =>
-                                        setTakeQuantities(p => ({ ...p, [item.id]: nextQty }))
-                                    }
-                                />
-                            )}
-                            <button
-                                disabled={isDepleted || processingIds[item.id]}
-                                onClick={() => handleTakeLoot(item)}
-                                className={`px-3.5 py-1.5 rounded-full text-xs font-black outline-none transition-all ${
-                                    isDepleted
-                                        ? "bg-black/20 opacity-40 cursor-not-allowed"
-                                        : processingIds[item.id]
-                                        ? "bg-gray-600 text-gray-300 cursor-wait"
-                                        : "bg-panel-active text-white shadow hover:brightness-110"
-                                }`}
-                            >
-                                {processingIds[item.id] ? "處理中" : "拾取"}
-                            </button>
-                        </>
-                    )}
-                </div>
-            </div>
-        );
-    };
+    const shopImportSelectOptions: StorySelectOption[] = shops.map(s => ({
+        value: s.id,
+        label: s.name
+    }));
 
-    // Recursively render nested category folders with header-focused drop zones and non-shifting indicators
-    const renderCategoryNode = (node: CategoryTreeNode) => {
-        const isCollapsed = collapsedBranches[node.fullPath] ?? false;
-        const allBranchRevealed =
-            node.items.length > 0 && node.items.every(i => i.isRevealed);
-        const visibleChildren = isGM ? node.children : node.children.filter(hasAnyVisibleInSubtree);
-
-        const isDraggingThisCategory =
-            draggedEntity?.type === "category" && draggedEntity.id === node.fullPath;
-        const isInvalidDropTarget =
-            draggedEntity?.type === "category" &&
-            (draggedEntity.id === node.fullPath || node.fullPath.startsWith(`${draggedEntity.id} / `));
-
-        const activeZone =
-            dropIndicator?.targetPath === node.fullPath ? dropIndicator.zone : null;
-
-        return (
-            <div key={node.fullPath} className="flex flex-col relative">
-                {activeZone === "before" && (
-                    <div className="absolute -top-0.5 left-2 right-2 h-0.5 bg-amber-400 rounded-full z-20 pointer-events-none" />
-                )}
-
-                <div
-                    onDragOver={(e) => {
-                        if (!isGM || !draggedEntity || draggedEntity.type !== "item") return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "inside" });
-                    }}
-                    onDrop={(e) => {
-                        if (!isGM || !draggedEntity || draggedEntity.type !== "item") return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleDropItemToCategory(draggedEntity.id, node.fullPath);
-                        clearDragState();
-                    }}
-                    className={`flex flex-col gap-2 rounded-2xl p-2.5 ${
-                        node.depth > 0
-                            ? "ml-3 sm:ml-4 bg-black/20 border-l-2 border-amber-400/40"
-                            : "bg-black/15 border border-current/10"
-                    } ${node.isHidden ? "border-dashed border-rose-400/40 opacity-85" : ""} ${
-                        isDraggingThisCategory ? "opacity-35" : ""
-                    }`}
-                >
-                    {/* Category Header Bar acts as precise drop target for nesting and reordering */}
-                    <div
-                        draggable={isGM}
-                        onDragStart={(e) => {
-                            if (!isGM || !gripArmedRef.current) {
-                                e.preventDefault();
-                                return;
-                            }
-                            e.stopPropagation();
-                            setDraggedEntity({ type: "category", id: node.fullPath });
-                            e.dataTransfer.effectAllowed = "move";
-                            e.dataTransfer.setDragImage(e.currentTarget, 20, 18);
-                        }}
-                        onDragEnd={clearDragState}
-                        onDragOver={(e) => {
-                            if (!isGM || !draggedEntity) return;
-                            e.preventDefault();
-                            e.stopPropagation();
-
-                            if (draggedEntity.type === "item") {
-                                updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "inside" });
-                                return;
-                            }
-                            if (isInvalidDropTarget) return;
-
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const relY = e.clientY - rect.top;
-                            const ratio = relY / Math.max(1, rect.height);
-                            if (ratio < 0.28) {
-                                updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "before" });
-                            } else if (ratio > 0.72) {
-                                updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "after" });
-                            } else {
-                                updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "inside" });
-                            }
-                        }}
-                        onDrop={(e) => {
-                            if (!isGM || !draggedEntity) return;
-                            e.preventDefault();
-                            e.stopPropagation();
-
-                            if (draggedEntity.type === "item") {
-                                handleDropItemToCategory(draggedEntity.id, node.fullPath);
-                            } else if (draggedEntity.type === "category" && !isInvalidDropTarget) {
-                                const zone = lastDropRef.current?.zone || "inside";
-                                if (zone === "inside") {
-                                    handleMoveCategoryTree(draggedEntity.id, node.fullPath);
-                                } else {
-                                    handleMoveCategoryTree(
-                                        draggedEntity.id,
-                                        node.parentPath,
-                                        node.fullPath,
-                                        zone === "before" ? "before" : "after"
-                                    );
-                                }
-                            }
-                            clearDragState();
-                        }}
-                        onClick={() => {
-                            playClickSound();
-                            setCollapsedBranches(prev => ({
-                                ...prev,
-                                [node.fullPath]: !prev[node.fullPath]
-                            }));
-                        }}
-                        className={`flex items-center justify-between gap-2 cursor-pointer select-none px-2 py-1 rounded-xl ${
-                            activeZone === "inside"
-                                ? "ring-2 ring-inset ring-[#bb99ff] bg-panel-active/20"
-                                : ""
-                        }`}
-                    >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                            {isGM && (
-                                <span
-                                    onMouseDown={() => {
-                                        gripArmedRef.current = true;
-                                    }}
-                                    onMouseUp={() => {
-                                        gripArmedRef.current = false;
-                                    }}
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="cursor-grab active:cursor-grabbing opacity-45 hover:opacity-100 p-0.5 shrink-0"
-                                    title="拖曳調整分類階層或順序"
-                                >
-                                    <FaGripVertical className="w-3 h-3" />
-                                </span>
-                            )}
-                            <FaFolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                            <span className="font-black text-sm truncate">{node.name}</span>
-                            <span className="text-[11px] font-bold opacity-65 shrink-0">
-                                {node.items.length}
-                            </span>
-                            {isGM && node.isHidden && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/80 text-white font-bold shrink-0">
-                                    未推送
-                                </span>
-                            )}
-                        </div>
-
-                        <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex items-center gap-1 shrink-0"
-                        >
-                            {isGM && (
-                                <div className="flex items-center gap-0.5 bg-black/35 rounded-full px-1.5 py-0.5">
-                                    <button
-                                        onClick={() => {
-                                            playClickSound();
-                                            setAddingChildOfPath(
-                                                addingChildOfPath === node.fullPath ? null : node.fullPath
-                                            );
-                                            setNewChildCatInput("");
-                                            setCollapsedBranches(prev => ({ ...prev, [node.fullPath]: false }));
-                                        }}
-                                        title="新增子分類"
-                                        className="p-1 text-amber-300 hover:text-white outline-none"
-                                    >
-                                        <FaFolderPlus className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                        onClick={() => handleRandomReveal(node.fullPath)}
-                                        title="隨機揭露"
-                                        className="p-1 text-rose-400 hover:text-white outline-none"
-                                    >
-                                        <FaDiceD20 className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                        onClick={() =>
-                                            handleRevealAllInBranch(!allBranchRevealed, node.fullPath)
-                                        }
-                                        title={allBranchRevealed ? "全部隱藏" : "全部揭露"}
-                                        className={`p-1 outline-none ${
-                                            allBranchRevealed ? "text-amber-300" : "text-emerald-300"
-                                        }`}
-                                    >
-                                        {allBranchRevealed ? (
-                                            <FaLock className="w-3 h-3" />
-                                        ) : (
-                                            <FaUnlock className="w-3 h-3" />
-                                        )}
-                                    </button>
-                                    <button
-                                        onClick={() => handleToggleSubCatVisibility(node.fullPath)}
-                                        title={node.isHidden ? "公開此分類" : "隱藏此分類"}
-                                        className={`p-1 outline-none ${
-                                            !node.isHidden ? "text-panel-active" : "text-gray-400 hover:text-white"
-                                        }`}
-                                    >
-                                        {!node.isHidden ? (
-                                            <FaEye className="w-3 h-3" />
-                                        ) : (
-                                            <FaEyeSlash className="w-3 h-3" />
-                                        )}
-                                    </button>
-                                    <button
-                                        onClick={() => handleExportSingleCategory(node.fullPath)}
-                                        title="單獨匯出此分類"
-                                        className="p-1 text-sky-300 hover:text-white outline-none"
-                                    >
-                                        <FaDownload className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                        onClick={() => {
-                                            playClickSound();
-                                            setEditingItem(null);
-                                            setItemEditTab("basic");
-                                            setFormItem({
-                                                name: "",
-                                                description: "",
-                                                imageUrl: "",
-                                                imageCrop: { ...DEFAULT_IMAGE_CROP },
-                                                subCategory: node.fullPath,
-                                                rarity: "none",
-                                                category: "backpack",
-                                                quantity: 1,
-                                                weight: 0,
-                                                cost: 0,
-                                                isInfinite: false,
-                                                isRevealed: false,
-                                                isCurrency: false
-                                            });
-                                            setItemEditorOpen(true);
-                                        }}
-                                        title="新增物品"
-                                        className="p-1 text-gray-200 hover:text-white outline-none"
-                                    >
-                                        <FaCirclePlus className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                        onClick={() =>
-                                            confirmDeleteCatPath === node.fullPath
-                                                ? handleDeleteSubCategory(node.fullPath)
-                                                : setConfirmDeleteCatPath(node.fullPath)
-                                        }
-                                        onMouseLeave={() => setConfirmDeleteCatPath(null)}
-                                        title={confirmDeleteCatPath === node.fullPath ? "再次點擊確認刪除" : "刪除此分類"}
-                                        className={`p-1 outline-none ${
-                                            confirmDeleteCatPath === node.fullPath
-                                                ? "text-red-400"
-                                                : "text-gray-400 hover:text-red-400"
-                                        }`}
-                                    >
-                                        {confirmDeleteCatPath === node.fullPath ? (
-                                            <FaXmark className="w-3 h-3" />
-                                        ) : (
-                                            <FaTrash className="w-3 h-3" />
-                                        )}
-                                    </button>
-                                </div>
-                            )}
-                            <button
-                                onClick={() =>
-                                    setCollapsedBranches(prev => ({
-                                        ...prev,
-                                        [node.fullPath]: !prev[node.fullPath]
-                                    }))
-                                }
-                                className="p-1 opacity-70 hover:opacity-100 outline-none"
-                            >
-                                {isCollapsed ? (
-                                    <FaCaretDown className="w-3.5 h-3.5" />
-                                ) : (
-                                    <FaCaretUp className="w-3.5 h-3.5" />
-                                )}
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* Inline Child Folder Creation Input */}
-                    {isGM && addingChildOfPath === node.fullPath && (
-                        <div className="flex items-center gap-1.5 ml-4 px-1">
-                            <FaFolder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                            <input
-                                autoFocus
-                                type="text"
-                                value={newChildCatInput}
-                                onChange={(e) => setNewChildCatInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                        e.preventDefault();
-                                        createCategoryAt(node.fullPath, newChildCatInput);
-                                        setAddingChildOfPath(null);
-                                        setNewChildCatInput("");
-                                    } else if (e.key === "Escape") {
-                                        setAddingChildOfPath(null);
-                                        setNewChildCatInput("");
-                                    }
-                                }}
-                                placeholder="輸入子分類名稱..."
-                                className="flex-1 bg-black/45 text-white text-xs font-bold rounded-xl px-3 py-1.5 outline-none border border-panel-active"
-                            />
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    createCategoryAt(node.fullPath, newChildCatInput);
-                                    setAddingChildOfPath(null);
-                                    setNewChildCatInput("");
-                                }}
-                                className="p-1.5 rounded-lg bg-panel-active text-white outline-none"
-                            >
-                                <FaCheck className="w-3 h-3" />
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setAddingChildOfPath(null);
-                                    setNewChildCatInput("");
-                                }}
-                                className="p-1.5 rounded-lg bg-black/40 text-gray-300 hover:text-white outline-none"
-                            >
-                                <FaXmark className="w-3 h-3" />
-                            </button>
-                        </div>
-                    )}
-
-                    {/* Folder Content: Direct Items & Nested Child Sub-Categories */}
-                    {!isCollapsed && (
-                        <div className="flex flex-col gap-2 pt-0.5">
-                            {node.items.map(renderLootItemCard)}
-
-                            {visibleChildren.map((childNode, cIdx) => (
-                                <div key={childNode.fullPath} className="flex flex-col">
-                                    {renderCategoryNode(childNode)}
-                                    {cIdx < visibleChildren.length - 1 &&
-                                        renderDashedAddCategorySlot(
-                                            `between-${childNode.fullPath}`,
-                                            node.fullPath,
-                                            childNode.fullPath,
-                                            "新增子分類"
-                                        )}
-                                </div>
-                            ))}
-
-                            {visibleChildren.length > 0 &&
-                                renderDashedAddCategorySlot(
-                                    `bottom-${node.fullPath}`,
-                                    node.fullPath,
-                                    visibleChildren[visibleChildren.length - 1].fullPath,
-                                    "新增子分類"
-                                )}
-
-                            {node.items.length === 0 && visibleChildren.length === 0 && (
-                                <p className="text-[11px] opacity-50 text-center py-1.5 font-bold">
-                                    暫無物品
-                                </p>
-                            )}
-                        </div>
-                    )}
-                </div>
-
-                {activeZone === "after" && (
-                    <div className="absolute -bottom-0.5 left-2 right-2 h-0.5 bg-amber-400 rounded-full z-20 pointer-events-none" />
-                )}
-            </div>
-        );
-    };
-
-    // Recursively render category nodes inside the Sub-Category Manager Modal
-    const renderModalCategoryTree = (node: CategoryTreeNode) => {
-        const isDraggingThis =
-            draggedEntity?.type === "category" && draggedEntity.id === node.fullPath;
-        const isInvalidTarget =
-            draggedEntity?.type === "category" &&
-            (draggedEntity.id === node.fullPath || node.fullPath.startsWith(`${draggedEntity.id} / `));
-        const activeZone =
-            dropIndicator?.targetPath === node.fullPath ? dropIndicator.zone : null;
-
-        return (
-            <div key={node.fullPath} className="flex flex-col relative">
-                {activeZone === "before" && (
-                    <div className="absolute -top-0.5 left-2 right-2 h-0.5 bg-amber-400 rounded-full z-20 pointer-events-none" />
-                )}
-
-                <div
-                    draggable
-                    onDragStart={(e) => {
-                        if (!gripArmedRef.current) {
-                            e.preventDefault();
-                            return;
-                        }
-                        e.stopPropagation();
-                        setDraggedEntity({ type: "category", id: node.fullPath });
-                        e.dataTransfer.effectAllowed = "move";
-                        e.dataTransfer.setDragImage(e.currentTarget, 20, 18);
-                    }}
-                    onDragEnd={clearDragState}
-                    onDragOver={(e) => {
-                        if (!draggedEntity || draggedEntity.type !== "category" || isInvalidTarget) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const ratio = (e.clientY - rect.top) / Math.max(1, rect.height);
-                        if (ratio < 0.28) {
-                            updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "before" });
-                        } else if (ratio > 0.72) {
-                            updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "after" });
-                        } else {
-                            updateDropIndicatorThrottled({ targetPath: node.fullPath, zone: "inside" });
-                        }
-                    }}
-                    onDrop={(e) => {
-                        if (!draggedEntity || draggedEntity.type !== "category" || isInvalidTarget) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const zone = lastDropRef.current?.zone || "inside";
-                        if (zone === "inside") {
-                            handleMoveCategoryTree(draggedEntity.id, node.fullPath);
-                        } else {
-                            handleMoveCategoryTree(
-                                draggedEntity.id,
-                                node.parentPath,
-                                node.fullPath,
-                                zone === "before" ? "before" : "after"
-                            );
-                        }
-                        clearDragState();
-                    }}
-                    style={{ marginLeft: `${node.depth * 16}px` }}
-                    className={`flex items-center justify-between bg-panel-base px-3 py-2 rounded-xl my-0.5 ${
-                        isDraggingThis ? "opacity-35" : ""
-                    } ${
-                        activeZone === "inside"
-                            ? "ring-2 ring-inset ring-[#bb99ff] bg-panel-active/20"
-                            : ""
-                    }`}
-                >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <span
-                            onMouseDown={() => {
-                                gripArmedRef.current = true;
-                            }}
-                            onMouseUp={() => {
-                                gripArmedRef.current = false;
-                            }}
-                            className="cursor-grab active:cursor-grabbing text-gray-500 hover:text-gray-300 shrink-0"
-                            title="拖曳調整階層"
-                        >
-                            <FaGripVertical className="w-3 h-3" />
-                        </span>
-                        <FaFolder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        <span className="text-xs font-bold truncate">{node.name}</span>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                playClickSound();
-                                setAddingChildOfPath(
-                                    addingChildOfPath === node.fullPath ? null : node.fullPath
-                                );
-                                setNewChildCatInput("");
-                            }}
-                            className="p-1 text-amber-300 hover:text-white outline-none"
-                            title="新增子分類"
-                        >
-                            <FaFolderPlus className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleExportSingleCategory(node.fullPath)}
-                            className="p-1 text-sky-300 hover:text-white outline-none"
-                            title="單獨匯出此分類"
-                        >
-                            <FaDownload className="w-3 h-3" />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleToggleSubCatVisibility(node.fullPath)}
-                            className={`p-1 outline-none ${
-                                !node.isHidden ? "text-panel-active" : "text-gray-400 hover:text-white"
-                            }`}
-                            title={!node.isHidden ? "公開中" : "隱藏中"}
-                        >
-                            {!node.isHidden ? <FaEye className="w-3.5 h-3.5" /> : <FaEyeSlash className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() =>
-                                confirmDeleteCatPath === node.fullPath
-                                    ? handleDeleteSubCategory(node.fullPath)
-                                    : setConfirmDeleteCatPath(node.fullPath)
-                            }
-                            onMouseLeave={() => setConfirmDeleteCatPath(null)}
-                            className={`p-1 outline-none ${
-                                confirmDeleteCatPath === node.fullPath
-                                    ? "text-red-400"
-                                    : "text-gray-400 hover:text-red-400"
-                            }`}
-                            title="刪除分類"
-                        >
-                            {confirmDeleteCatPath === node.fullPath ? (
-                                <FaXmark className="w-3.5 h-3.5" />
-                            ) : (
-                                <FaTrash className="w-3.5 h-3.5" />
-                            )}
-                        </button>
-                    </div>
-                </div>
-
-                {activeZone === "after" && (
-                    <div className="absolute -bottom-0.5 left-2 right-2 h-0.5 bg-amber-400 rounded-full z-20 pointer-events-none" />
-                )}
-
-                {addingChildOfPath === node.fullPath && (
-                    <div
-                        style={{ marginLeft: `${(node.depth + 1) * 16}px` }}
-                        className="flex items-center gap-1.5 my-1"
-                    >
-                        <input
-                            autoFocus
-                            type="text"
-                            value={newChildCatInput}
-                            onChange={(e) => setNewChildCatInput(e.target.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    createCategoryAt(node.fullPath, newChildCatInput);
-                                    setAddingChildOfPath(null);
-                                    setNewChildCatInput("");
-                                } else if (e.key === "Escape") {
-                                    setAddingChildOfPath(null);
-                                    setNewChildCatInput("");
-                                }
-                            }}
-                            placeholder="輸入子分類名稱..."
-                            className="flex-1 bg-panel-base text-white text-xs rounded-xl px-3 py-1.5 outline-none border border-panel-active"
-                        />
-                        <button
-                            type="button"
-                            onClick={() => {
-                                createCategoryAt(node.fullPath, newChildCatInput);
-                                setAddingChildOfPath(null);
-                                setNewChildCatInput("");
-                            }}
-                            className="px-2.5 py-1.5 rounded-xl bg-panel-active text-white text-xs font-bold outline-none"
-                        >
-                            新增
-                        </button>
-                    </div>
-                )}
-
-                {node.children.map((child, idx) => (
-                    <div key={child.fullPath} className="flex flex-col">
-                        {renderModalCategoryTree(child)}
-                        {idx < node.children.length - 1 &&
-                            renderDashedAddCategorySlot(
-                                `modal-between-${child.fullPath}`,
-                                node.fullPath,
-                                child.fullPath,
-                                "新增子分類"
-                            )}
-                    </div>
-                ))}
-            </div>
-        );
-    };
+    const importPinSelectOptions: StorySelectOption[] = [
+        { value: "", label: "放入一般發現物" },
+        ...allPins.map(p => ({
+            value: p.id,
+            label: `探索點：${p.name}`,
+            dotColor: p.color || "#bb99ff"
+        }))
+    ];
 
     return (
         <div
@@ -2634,14 +1645,14 @@ export default function LootModal() {
                 onChange={handleImportRegionItems}
             />
             <input
-                ref={importCategoryInputRef}
+                ref={quickMapUploadInputRef}
                 type="file"
-                accept=".json"
+                accept="image/*"
                 className="hidden"
-                onChange={handleImportCategoryFile}
+                onChange={handleQuickMapUpload}
             />
 
-            {/* Stacking Light-Gray Rounded Notifications at Top Center */}
+            {/* Stacking Notifications */}
             {tradeNotices.length > 0 && (
                 <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[350] flex flex-col items-center gap-1.5 pointer-events-none">
                     {tradeNotices.map(notice => (
@@ -2656,7 +1667,7 @@ export default function LootModal() {
             )}
 
             {/* Locked Top Region Banner */}
-            <div className="relative shrink-0 h-[88px] sm:h-[112px] flex items-end border-b border-current/15 overflow-hidden z-20">
+            <div className="relative shrink-0 h-[88px] sm:h-[106px] flex items-end border-b border-current/15 overflow-hidden z-20">
                 {source.backgroundImageUrl && (
                     <div className="absolute inset-0">
                         <CroppedImage
@@ -2666,18 +1677,18 @@ export default function LootModal() {
                             containerClassName="w-full h-full"
                             imgClassName="brightness-110 contrast-105"
                         />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-black/10 pointer-events-none" />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-black/10 pointer-events-none" />
                     </div>
                 )}
 
                 <div
-                    className={`relative z-10 w-full px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-3 ${
+                    className={`relative z-10 w-full px-4 sm:px-6 py-3 flex items-center justify-between gap-3 ${
                         source.backgroundImageUrl ? "text-white" : ""
                     }`}
                 >
                     <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                            <h2 className="text-xl sm:text-2xl md:text-3xl font-black tracking-wide truncate drop-shadow-md">
+                            <h2 className="text-xl sm:text-2xl font-black tracking-wide truncate drop-shadow-md">
                                 {source.name}
                             </h2>
                             <button
@@ -2687,18 +1698,18 @@ export default function LootModal() {
                                     setLogModalOpen(true);
                                 }}
                                 title="檢視日誌"
-                                className="p-2 rounded-full bg-black/40 hover:bg-black/65 border border-white/20 text-amber-300 transition-colors outline-none shrink-0 shadow-sm"
+                                className="p-1.5 rounded-lg bg-black/35 hover:bg-black/60 text-amber-300 transition-colors outline-none shrink-0"
                             >
                                 <FaScroll className="w-3.5 h-3.5" />
                             </button>
                             {isGM && !source.isVisible && (
-                                <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-rose-500/85 text-white shrink-0 shadow-sm">
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-rose-500/85 text-white shrink-0">
                                     未開放
                                 </span>
                             )}
                         </div>
                         {source.description && (
-                            <p className="text-xs sm:text-sm opacity-95 mt-1 line-clamp-1 sm:line-clamp-2 drop-shadow-md font-medium">
+                            <p className="text-xs sm:text-[13px] opacity-90 mt-1 line-clamp-1 drop-shadow-md font-medium">
                                 {source.description}
                             </p>
                         )}
@@ -2706,7 +1717,7 @@ export default function LootModal() {
 
                     <button
                         onClick={() => OBR.modal.close("eu.armindo.embers/loot-modal")}
-                        className="p-2 sm:p-2.5 rounded-full bg-black/40 hover:bg-black/65 text-white transition-colors outline-none shrink-0 border border-white/15 shadow-sm"
+                        className="p-2 rounded-lg bg-black/35 hover:bg-black/65 text-white transition-colors outline-none shrink-0"
                         title="關閉視窗"
                     >
                         <FaXmark className="w-4 h-4" />
@@ -2715,24 +1726,218 @@ export default function LootModal() {
             </div>
 
             {/* Dual-Column Exploration & Backpack Body */}
-            <div className="flex-1 min-h-0 grid grid-cols-[1.35fr_1fr] divide-x divide-current/15 overflow-hidden">
-                {/* Left Column: Region Loot Hierarchical Tree */}
-                <div className="h-full min-h-0 flex flex-col p-3 sm:p-4 overflow-hidden">
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 shrink-0">
-                        <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/25 text-xs font-black">
-                            <FaCompass className="w-3.5 h-3.5 text-panel-active" />
-                            <span>地區發現物</span>
+            <div className="flex-1 min-h-0 grid grid-cols-[1.38fr_1fr] divide-x divide-current/15 overflow-hidden">
+                {/* Left Column: Embedded Interactive Map + Pin Filter + Flat Loot Ledger */}
+                <div className="h-full min-h-0 flex flex-col px-4 pt-3 pb-2 overflow-hidden">
+                    {/* Embedded Exploration Map (only shown when map image is configured) */}
+                    {source.mapImageUrl && (
+                        <LootMapCanvas
+                            regionName={source.name}
+                            mapImageUrl={source.mapImageUrl}
+                            pins={allPins}
+                            items={source.items || []}
+                            selectedPinId={selectedPinId && selectedPinId !== "__UNASSIGNED__" ? selectedPinId : null}
+                            isGM={isGM}
+                            fogEnabled={Boolean(source.mapFogEnabled)}
+                            newlyRevealedPinIds={newlyRevealedPinIds}
+                            isCollapsed={isMapCollapsed}
+                            onToggleCollapse={() => setIsMapCollapsed(prev => !prev)}
+                            onToggleFog={isGM ? handleToggleMapFog : undefined}
+                            onSelectPin={handleSelectPinWithAck}
+                            onAddPin={isGM ? handleOpenNewPinModal : undefined}
+                            onMovePin={isGM ? handleMovePin : undefined}
+                            onToggleRevealPin={isGM ? handleToggleRevealPin : undefined}
+                            onEditPin={isGM ? handleOpenEditPinModal : undefined}
+                            onDeletePin={isGM ? handleDeletePin : undefined}
+                        />
+                    )}
+
+                    {/* Scrollable Horizontal Location / Pin Strip with Wheel Support */}
+                    {(visiblePins.length > 0 || isGM) && (
+                        <div
+                            ref={pinStripRef}
+                            onWheel={(e) => {
+                                if (!pinStripRef.current || Math.abs(e.deltaY) === 0) return;
+                                pinStripRef.current.scrollLeft += e.deltaY;
+                            }}
+                            className="flex items-center gap-1.5 overflow-x-auto thin-x-scrollbar pb-1.5 mb-1.5 border-b border-current/10 shrink-0"
+                        >
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    playClickSound();
+                                    handleSelectPinWithAck(null);
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap transition-colors outline-none shrink-0 ${
+                                    selectedPinId === null
+                                        ? "bg-panel-active text-white"
+                                        : "opacity-70 hover:opacity-100 hover:bg-white/10"
+                                }`}
+                            >
+                                全部 {visibleAllItems.length}
+                            </button>
+
+                            {unassignedCount > 0 && visiblePins.length > 0 && (
+                                <button
+                                    ref={(el) => {
+                                        pinButtonRefs.current["__UNASSIGNED__"] = el;
+                                    }}
+                                    type="button"
+                                    onClick={() => {
+                                        playClickSound();
+                                        handleSelectPinWithAck("__UNASSIGNED__");
+                                    }}
+                                    className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap transition-colors outline-none shrink-0 ${
+                                        selectedPinId === "__UNASSIGNED__"
+                                            ? "bg-panel-active text-white"
+                                            : "opacity-70 hover:opacity-100 hover:bg-white/10"
+                                    }`}
+                                >
+                                    一般發現物 {unassignedCount}
+                                </button>
+                            )}
+
+                            {visiblePins.map(pin => {
+                                const isActive = selectedPinId === pin.id;
+                                const isFresh = newlyRevealedPinIds.has(pin.id);
+                                const count = visibleAllItems.filter(i => i.pinId === pin.id).length;
+                                const accent = pin.color || "#bb99ff";
+
+                                return (
+                                    <button
+                                        key={pin.id}
+                                        ref={(el) => {
+                                            pinButtonRefs.current[pin.id] = el;
+                                        }}
+                                        type="button"
+                                        onClick={() => {
+                                            playClickSound();
+                                            handleSelectPinWithAck(isActive ? null : pin.id);
+                                        }}
+                                        style={
+                                            isActive
+                                                ? { backgroundColor: accent, color: "#0f172a" }
+                                                : isFresh
+                                                ? { borderColor: accent, color: accent }
+                                                : undefined
+                                        }
+                                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap transition-all outline-none shrink-0 border ${
+                                            isActive
+                                                ? "border-transparent font-black shadow-sm"
+                                                : isFresh
+                                                ? "bg-amber-400/15 animate-pulse"
+                                                : "border-transparent opacity-80 hover:opacity-100 hover:bg-white/10"
+                                        } ${!pin.isRevealed ? "opacity-55 border-dashed border-current/25" : ""}`}
+                                    >
+                                        <span style={{ color: isActive ? "#0f172a" : accent }}>
+                                            <LootPinIcon iconKey={pin.iconKey} className="w-3 h-3" />
+                                        </span>
+                                        <span>{pin.name}</span>
+                                        <span className="text-[10px] font-mono opacity-80">{count}</span>
+                                    </button>
+                                );
+                            })}
+
+                            {isGM && !source.mapImageUrl && (
+                                <button
+                                    type="button"
+                                    onClick={() => handleOpenNewPinModal(50, 50)}
+                                    className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold text-amber-300 opacity-80 hover:opacity-100 hover:bg-white/10 whitespace-nowrap outline-none shrink-0"
+                                    title="新增探索地點"
+                                >
+                                    <FaLocationDot className="w-3 h-3" /> 新增地點
+                                </button>
+                            )}
+                        </div>
+                    )}
+
+                    {/* Combined Scope Title, Inline Pin Controls & Search Toolbar */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-current/15 shrink-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                            {activePinObj ? (
+                                <span
+                                    style={{ color: activePinObj.color || "#bb99ff" }}
+                                    className="shrink-0"
+                                >
+                                    <LootPinIcon iconKey={activePinObj.iconKey} className="w-3.5 h-3.5" />
+                                </span>
+                            ) : (
+                                <FaCompass className="w-3.5 h-3.5 text-panel-active shrink-0" />
+                            )}
+                            <span
+                                title={activePinObj?.note || undefined}
+                                className="text-xs font-black truncate max-w-[140px] sm:max-w-[190px]"
+                            >
+                                {activePinObj
+                                    ? activePinObj.name
+                                    : selectedPinId === "__UNASSIGNED__"
+                                    ? "一般發現物"
+                                    : "全部發現物"}
+                            </span>
+                            <span className="font-mono text-[11px] opacity-65 shrink-0">
+                                {scopedLootItems.length}
+                            </span>
+
+                            {isGM && activePinObj && (
+                                <div className="flex items-center gap-0.5 pl-1 border-l border-current/15 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleToggleRevealPin(activePinObj.id)}
+                                        className={`p-1 rounded outline-none transition-colors ${
+                                            activePinObj.isRevealed
+                                                ? "text-emerald-400"
+                                                : "text-rose-400 hover:text-white"
+                                        }`}
+                                        title={activePinObj.isRevealed ? "此探索點已對玩家揭露" : "點擊對玩家揭露此探索點"}
+                                    >
+                                        {activePinObj.isRevealed ? (
+                                            <FaEye className="w-3 h-3" />
+                                        ) : (
+                                            <FaEyeSlash className="w-3 h-3" />
+                                        )}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleOpenEditPinModal(activePinObj)}
+                                        className="p-1 rounded opacity-65 hover:opacity-100 outline-none"
+                                        title="編輯探索點設定"
+                                    >
+                                        <FaPencil className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            confirmDeletePinId === activePinObj.id
+                                                ? handleDeletePin(activePinObj.id)
+                                                : setConfirmDeletePinId(activePinObj.id)
+                                        }
+                                        onMouseLeave={() => setConfirmDeletePinId(null)}
+                                        className={`p-1 rounded outline-none ${
+                                            confirmDeletePinId === activePinObj.id
+                                                ? "text-rose-400"
+                                                : "opacity-65 hover:text-rose-400 hover:opacity-100"
+                                        }`}
+                                        title={confirmDeletePinId === activePinObj.id ? "再次點擊確認刪除探索點" : "刪除此探索點"}
+                                    >
+                                        {confirmDeletePinId === activePinObj.id ? (
+                                            <FaXmark className="w-3 h-3" />
+                                        ) : (
+                                            <FaTrash className="w-2.5 h-2.5" />
+                                        )}
+                                    </button>
+                                </div>
+                            )}
                         </div>
 
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                            <div className="flex items-center bg-black/20 rounded-full px-2.5 py-1 border border-current/10">
-                                <FaMagnifyingGlass className="w-3 h-3 opacity-60 mr-1.5" />
+                        <div className="flex items-center gap-1 flex-wrap">
+                            <div className="flex items-center border-b border-current/25 focus-within:border-panel-active px-1 py-0.5 transition-colors">
+                                <FaMagnifyingGlass className="w-3 h-3 opacity-55 mr-1.5 shrink-0" />
                                 <input
                                     type="text"
                                     value={lootSearch}
                                     onChange={(e) => setLootSearch(e.target.value)}
                                     placeholder="搜尋..."
-                                    className="w-16 sm:w-20 bg-transparent text-xs font-bold outline-none placeholder:opacity-50"
+                                    className="w-16 sm:w-20 bg-transparent text-xs font-bold outline-none placeholder:opacity-45"
                                 />
                             </div>
 
@@ -2743,77 +1948,85 @@ export default function LootModal() {
                                     setLootSortMode(nextSortMode);
                                 }}
                                 title={getSortButtonTitle(lootSortMode)}
-                                className={`w-7 h-7 rounded-full flex items-center justify-center border border-current/10 transition-colors outline-none shrink-0 ${
+                                className={`p-1.5 rounded-lg transition-colors outline-none shrink-0 ${
                                     lootSortMode === "default"
-                                        ? "bg-black/25 opacity-75 hover:opacity-100"
-                                        : "bg-panel-active text-white shadow-sm"
+                                        ? "opacity-65 hover:opacity-100 hover:bg-white/10"
+                                        : "bg-panel-active/25 text-[#d8b4fe]"
                                 }`}
                             >
                                 {renderSortIcon(lootSortMode)}
                             </button>
 
                             {isGM && (
-                                <div className="flex items-center gap-1 bg-black/25 rounded-full p-0.5 border border-current/10">
+                                <div className="flex items-center gap-0.5 pl-1 border-l border-current/15">
+                                    {!source.mapImageUrl && (
+                                        <button
+                                            type="button"
+                                            onClick={() => quickMapUploadInputRef.current?.click()}
+                                            title="上傳探索地圖"
+                                            className="p-1.5 rounded-lg text-sky-400 hover:bg-white/10 outline-none"
+                                        >
+                                            <FaMap className="w-3 h-3" />
+                                        </button>
+                                    )}
                                     <button
-                                        onClick={() => {
-                                            playClickSound();
-                                            handleRandomReveal();
-                                        }}
-                                        title="全區隨機揭露"
-                                        className="p-1.5 rounded-full text-rose-400 hover:text-white outline-none"
+                                        type="button"
+                                        onClick={handleRandomReveal}
+                                        title="隨機揭露一件物品"
+                                        className="p-1.5 rounded-lg text-rose-400 hover:bg-white/10 outline-none"
                                     >
                                         <FaDiceD20 className="w-3 h-3" />
                                     </button>
                                     <button
-                                        onClick={() => {
-                                            playClickSound();
-                                            setNewTopCatInput("");
-                                            setAddingChildOfPath(null);
-                                            setSubCatModalOpen(true);
-                                        }}
-                                        title="管理分類"
-                                        className="p-1.5 rounded-full text-amber-300 hover:text-white outline-none"
+                                        type="button"
+                                        onClick={() => handleBatchRevealScoped(!allScopedRevealed)}
+                                        title={allScopedRevealed ? "隱藏目前範圍物品" : "揭露目前範圍物品"}
+                                        className={`p-1.5 rounded-lg hover:bg-white/10 outline-none ${
+                                            allScopedRevealed ? "text-amber-300" : "text-emerald-300"
+                                        }`}
                                     >
-                                        <FaFolderPlus className="w-3 h-3" />
+                                        {allScopedRevealed ? (
+                                            <FaLock className="w-3 h-3" />
+                                        ) : (
+                                            <FaUnlock className="w-3 h-3" />
+                                        )}
                                     </button>
                                     <button
-                                        onClick={() => {
-                                            playClickSound();
-                                            importCategoryInputRef.current?.click();
-                                        }}
-                                        title="匯入單一分類檔案"
-                                        className="p-1.5 rounded-full text-sky-300 hover:text-white outline-none"
-                                    >
-                                        <FaFolder className="w-3 h-3" />
-                                    </button>
-                                    <button
+                                        type="button"
                                         onClick={() => {
                                             playClickSound();
                                             setImportShopId(shops[0]?.id || "");
-                                            setImportTargetSubCat("");
+                                            setImportTargetPinId(
+                                                selectedPinId && selectedPinId !== "__UNASSIGNED__"
+                                                    ? selectedPinId
+                                                    : ""
+                                            );
                                             setSelectedImportItemIds(new Set());
                                             setShopImportOpen(true);
                                         }}
                                         title="從商店匯入"
-                                        className="p-1.5 rounded-full text-emerald-300 hover:text-white outline-none"
+                                        className="p-1.5 rounded-lg text-emerald-300 hover:bg-white/10 outline-none"
                                     >
                                         <FaStore className="w-3 h-3" />
                                     </button>
                                     <button
+                                        type="button"
                                         onClick={() => importItemsInputRef.current?.click()}
-                                        title="匯入戰利品清單"
-                                        className="p-1.5 rounded-full opacity-75 hover:opacity-100 outline-none"
+                                        title="匯入戰利品 JSON"
+                                        className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-white/10 outline-none"
                                     >
                                         <FaUpload className="w-3 h-3" />
                                     </button>
                                     <button
+                                        type="button"
                                         onClick={handleExportRegionItems}
-                                        title="匯出全區戰利品"
-                                        className="p-1.5 rounded-full opacity-75 hover:opacity-100 outline-none"
+                                        title="匯出全區戰利品 JSON"
+                                        className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-white/10 outline-none"
                                     >
                                         <FaDownload className="w-3 h-3" />
                                     </button>
                                     <button
+                                        type="button"
                                         onClick={() => {
                                             playClickSound();
                                             setEditingItem(null);
@@ -2823,7 +2036,10 @@ export default function LootModal() {
                                                 description: "",
                                                 imageUrl: "",
                                                 imageCrop: { ...DEFAULT_IMAGE_CROP },
-                                                subCategory: "",
+                                                pinId:
+                                                    selectedPinId && selectedPinId !== "__UNASSIGNED__"
+                                                        ? selectedPinId
+                                                        : "",
                                                 rarity: "none",
                                                 category: "backpack",
                                                 quantity: 1,
@@ -2835,7 +2051,7 @@ export default function LootModal() {
                                             });
                                             setItemEditorOpen(true);
                                         }}
-                                        className="flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-panel-active text-white shadow outline-none hover:brightness-110"
+                                        className="flex items-center gap-1 ml-1 px-2.5 py-1 rounded-full text-xs font-bold bg-panel-active text-white shadow-sm outline-none hover:brightness-110"
                                     >
                                         <FaCirclePlus className="w-3 h-3" /> 新增
                                     </button>
@@ -2844,150 +2060,347 @@ export default function LootModal() {
                         </div>
                     </div>
 
-                    {/* Outer Level Drop Zone when DM drags a nested sub-category or item */}
-                    {isGM && draggedEntity && (
-                        <div
-                            onDragOver={(e) => {
-                                e.preventDefault();
-                                updateDropIndicatorThrottled({ targetPath: "__ROOT__", zone: "outer" });
-                            }}
-                            onDrop={(e) => {
-                                e.preventDefault();
-                                if (draggedEntity.type === "category") {
-                                    handleMoveCategoryTree(draggedEntity.id, "");
-                                } else {
-                                    handleDropItemToCategory(draggedEntity.id, "");
-                                }
-                                clearDragState();
-                            }}
-                            className={`mb-2 py-1.5 px-3 rounded-xl border border-dashed text-center text-xs font-black shrink-0 ${
-                                dropIndicator?.targetPath === "__ROOT__"
-                                    ? "border-amber-400 bg-amber-400/20 text-amber-200"
-                                    : "border-white/25 bg-black/25 text-gray-300"
-                            }`}
-                        >
-                            {draggedEntity.type === "category" ? "移至最外層" : "移出分類"}
-                        </div>
-                    )}
-
-                    {/* Region Loot Hierarchical Tree with Auto-Scroll & Wheel Support */}
+                    {/* Flat Ledger Loot Items List */}
                     <div
-                        ref={mainScrollContainerRef}
-                        onDragOver={(e) => {
-                            if (draggedEntity) {
-                                dragPointerYRef.current = e.clientY;
-                            }
-                        }}
-                        className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-1 pr-1 pb-6"
+                        ref={lootListRef}
+                        className="flex-1 min-h-0 overflow-y-auto editor-scrollbar divide-y divide-current/10 pr-1"
                     >
-                        {rootItems.length === 0 && visibleRootCategoryNodes.length === 0 && (
-                            <div className="text-center py-12 opacity-60 text-xs font-bold">
-                                尚無公開戰利品
+                        {scopedLootItems.length === 0 ? (
+                            <div className="text-center py-14 opacity-55 text-xs font-bold">
+                                {activePinObj ? `「${activePinObj.name}」目前尚無公開戰利品` : "尚無公開戰利品"}
                             </div>
-                        )}
+                        ) : (
+                            scopedLootItems.map(item => {
+                                const isDepleted = !item.isInfinite && item.quantity <= 0;
+                                const qty = takeQuantities[item.id] || 1;
+                                const itemPin = item.pinId ? pinLookup.get(item.pinId) : null;
 
-                        {rootItems.length > 0 && (
-                            <div className="flex flex-col gap-2 mb-2">
-                                {visibleRootCategoryNodes.length > 0 && (
-                                    <div className="flex items-center justify-between px-2 py-1 text-xs font-black opacity-80 border-b border-current/10">
-                                        <span>一般發現物 {rootItems.length}</span>
+                                return (
+                                    <div
+                                        key={item.id}
+                                        onClick={() => {
+                                            playItemInspectSound();
+                                            setInspectingItem({
+                                                item,
+                                                sourceLabel: itemPin
+                                                    ? `${source.name} | ${itemPin.name}`
+                                                    : item.subCategory
+                                                    ? `${source.name} | ${item.subCategory}`
+                                                    : source.name
+                                            });
+                                        }}
+                                        className={`group flex items-center justify-between gap-3 py-2.5 px-2 hover:bg-black/15 cursor-pointer transition-colors ${
+                                            isDepleted && !isGM ? "opacity-45" : ""
+                                        } ${!item.isRevealed ? "opacity-70" : ""}`}
+                                    >
+                                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                                            {item.imageUrl && (
+                                                <CroppedImage
+                                                    src={item.imageUrl}
+                                                    alt={item.name}
+                                                    crop={item.imageCrop}
+                                                    containerClassName="w-10 h-10 sm:w-11 sm:h-11 rounded-lg shrink-0 border border-white/15 bg-black/25"
+                                                />
+                                            )}
+
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-1.5 flex-wrap">
+                                                    {isGM && !item.isRevealed && (
+                                                        <span className="text-[10px] font-bold text-purple-300 shrink-0">
+                                                            [未揭露]
+                                                        </span>
+                                                    )}
+                                                    {item.isCurrency && (
+                                                        <span className="text-[10px] font-bold text-amber-300 shrink-0">
+                                                            [貨幣]
+                                                        </span>
+                                                    )}
+                                                    {item.isInfinite && (
+                                                        <span className="text-[10px] font-bold text-sky-300 shrink-0">
+                                                            [無限]
+                                                        </span>
+                                                    )}
+                                                    <span
+                                                        className={`font-bold text-sm sm:text-[15px] truncate ${
+                                                            RARITY_COLORS[item.rarity || "none"]
+                                                        }`}
+                                                    >
+                                                        {item.name}
+                                                    </span>
+                                                    {!selectedPinId && itemPin && (
+                                                        <span
+                                                            style={{ color: itemPin.color || "#bb99ff" }}
+                                                            className="inline-flex items-center gap-1 text-[10px] font-bold opacity-85 shrink-0"
+                                                        >
+                                                            <LootPinIcon iconKey={itemPin.iconKey} className="w-2.5 h-2.5" />
+                                                            {itemPin.name}
+                                                        </span>
+                                                    )}
+                                                    {!selectedPinId && !itemPin && item.subCategory && (
+                                                        <span className="text-[10px] font-bold opacity-55 shrink-0">
+                                                            {item.subCategory}
+                                                        </span>
+                                                    )}
+                                                    {isDepleted && (
+                                                        <span className="text-[10px] font-bold text-rose-400 shrink-0">
+                                                            已取完
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                <div className="flex items-center gap-2 text-xs font-bold opacity-80 mt-0.5">
+                                                    <span className="text-amber-400">
+                                                        {Number(item.cost || 0).toFixed(2)} GP
+                                                    </span>
+                                                    <span className="opacity-35">•</span>
+                                                    <span>{item.weight || 0} lb</span>
+                                                    <span className="opacity-35">•</span>
+                                                    <span>{item.isInfinite ? "無限" : `剩餘 ${item.quantity}`}</span>
+                                                </div>
+                                                {item.description && (
+                                                    <p className="text-xs opacity-65 line-clamp-1 mt-0.5">
+                                                        {item.description}
+                                                    </p>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* Right Item Controls */}
+                                        <div
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="flex items-center gap-1.5 shrink-0"
+                                        >
+                                            {isGM ? (
+                                                <div className="flex flex-col items-end gap-1 shrink-0">
+                                                    {!item.isInfinite && (
+                                                        <InlineNumberInput
+                                                            value={item.quantity}
+                                                            min={0}
+                                                            max={99999}
+                                                            fallbackValue={item.quantity}
+                                                            widthClass="w-[84px]"
+                                                            onChange={(nextQty) =>
+                                                                saveLoots(
+                                                                    loots.map(s =>
+                                                                        s.id === source.id
+                                                                            ? {
+                                                                                  ...s,
+                                                                                  items: s.items.map(i =>
+                                                                                      i.id === item.id
+                                                                                          ? { ...i, quantity: nextQty }
+                                                                                          : i
+                                                                                  )
+                                                                              }
+                                                                            : s
+                                                                    )
+                                                                )
+                                                            }
+                                                        />
+                                                    )}
+                                                    <div className="flex items-center gap-0.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                saveLoots(
+                                                                    loots.map(s =>
+                                                                        s.id === source.id
+                                                                            ? {
+                                                                                  ...s,
+                                                                                  items: s.items.map(i =>
+                                                                                      i.id === item.id
+                                                                                          ? { ...i, isRevealed: !i.isRevealed }
+                                                                                          : i
+                                                                                  )
+                                                                              }
+                                                                            : s
+                                                                    )
+                                                                )
+                                                            }
+                                                            className={`p-1 rounded outline-none transition-colors ${
+                                                                item.isRevealed
+                                                                    ? "text-panel-active"
+                                                                    : "opacity-45 hover:opacity-100"
+                                                            }`}
+                                                            title={item.isRevealed ? "已揭露" : "點擊揭露"}
+                                                        >
+                                                            {item.isRevealed ? (
+                                                                <FaEye className="w-3 h-3" />
+                                                            ) : (
+                                                                <FaEyeSlash className="w-3 h-3" />
+                                                            )}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                playClickSound();
+                                                                setMovingItem(item);
+                                                                setMoveTargetRegionId(source.id);
+                                                                setMoveTargetPinId(item.pinId || "");
+                                                            }}
+                                                            className="p-1 rounded text-sky-300 opacity-75 hover:opacity-100 outline-none"
+                                                            title="移動探索點或地區"
+                                                        >
+                                                            <FaRightLeft className="w-3 h-3" />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setEditingItem(item);
+                                                                setItemEditTab("basic");
+                                                                setFormItem(item);
+                                                                setItemEditorOpen(true);
+                                                                playClickSound();
+                                                            }}
+                                                            className="p-1 rounded opacity-65 hover:opacity-100 outline-none"
+                                                            title="編輯"
+                                                        >
+                                                            <FaPencil className="w-3 h-3" />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                confirmDeleteItemId === item.id
+                                                                    ? saveLoots(
+                                                                          loots.map(s =>
+                                                                              s.id === source.id
+                                                                                  ? {
+                                                                                        ...s,
+                                                                                        items: s.items.filter(
+                                                                                            i => i.id !== item.id
+                                                                                        )
+                                                                                    }
+                                                                                  : s
+                                                                          )
+                                                                      )
+                                                                    : setConfirmDeleteItemId(item.id)
+                                                            }
+                                                            onMouseLeave={() => setConfirmDeleteItemId(null)}
+                                                            className={`p-1 rounded outline-none ${
+                                                                confirmDeleteItemId === item.id
+                                                                    ? "text-rose-400"
+                                                                    : "opacity-65 hover:text-rose-400 hover:opacity-100"
+                                                            }`}
+                                                            title="刪除"
+                                                        >
+                                                            {confirmDeleteItemId === item.id ? (
+                                                                <FaXmark className="w-3 h-3" />
+                                                            ) : (
+                                                                <FaTrash className="w-3 h-3" />
+                                                            )}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <>
+                                                    {!isDepleted && !item.isInfinite && item.quantity > 1 && (
+                                                        <InlineNumberInput
+                                                            value={qty}
+                                                            min={1}
+                                                            max={item.quantity}
+                                                            fallbackValue={1}
+                                                            widthClass="w-16"
+                                                            onChange={(nextQty) =>
+                                                                setTakeQuantities(p => ({ ...p, [item.id]: nextQty }))
+                                                            }
+                                                        />
+                                                    )}
+                                                    <button
+                                                        disabled={isDepleted || processingIds[item.id]}
+                                                        onClick={() => handleTakeLoot(item)}
+                                                        className={`px-3.5 py-1.5 rounded-full text-xs font-black outline-none transition-all ${
+                                                            isDepleted
+                                                                ? "bg-black/20 opacity-40 cursor-not-allowed"
+                                                                : processingIds[item.id]
+                                                                ? "bg-gray-600 text-gray-300 cursor-wait"
+                                                                : "bg-panel-active text-white shadow-sm hover:brightness-110"
+                                                        }`}
+                                                    >
+                                                        {processingIds[item.id] ? "處理中" : "拾取"}
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
                                     </div>
-                                )}
-                                {rootItems.map(renderLootItemCard)}
-                            </div>
-                        )}
-
-                        {visibleRootCategoryNodes.map((node, idx) => (
-                            <div key={node.fullPath} className="flex flex-col">
-                                {renderCategoryNode(node)}
-                                {idx < visibleRootCategoryNodes.length - 1 &&
-                                    renderDashedAddCategorySlot(
-                                        `root-between-${node.fullPath}`,
-                                        "",
-                                        node.fullPath,
-                                        "新增分類"
-                                    )}
-                            </div>
-                        ))}
-
-                        {renderDashedAddCategorySlot(
-                            "root-bottom",
-                            "",
-                            visibleRootCategoryNodes[visibleRootCategoryNodes.length - 1]?.fullPath,
-                            "新增分類"
+                                );
+                            })
                         )}
                     </div>
                 </div>
 
-                {/* Right Column: Prominent Character Header & Backpack */}
-                <div className="h-full min-h-0 flex flex-col p-3 sm:p-4 bg-black/15 overflow-hidden">
-                    <div className="p-3 rounded-2xl bg-black/30 border border-current/15 mb-2.5 shrink-0 flex flex-col gap-1.5">
+                {/* Right Column: Clean Character Header & Flat Backpack Ledger */}
+                <div className="h-full min-h-0 flex flex-col px-4 pt-3 pb-2 bg-black/15 overflow-hidden">
+                    <div className="pb-2.5 mb-2 border-b border-current/15 shrink-0 flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                                <FaBagShopping className="w-4 h-4 text-[#bb99ff] shrink-0" />
-                                <span className="text-base sm:text-lg font-black text-[#bb99ff] truncate">
+                                {activeTokenId && activeTokenAvatar ? (
+                                    <img
+                                        src={activeTokenAvatar}
+                                        alt={activeTokenName}
+                                        className="w-7 h-7 rounded-full object-cover border border-panel-active/65 shrink-0"
+                                    />
+                                ) : (
+                                    <FaBagShopping className="w-4 h-4 text-[#bb99ff] shrink-0" />
+                                )}
+                                <span className="text-base font-black text-[#bb99ff] truncate">
                                     {activeTokenId ? activeTokenName : "尚未選取角色"}
                                 </span>
                             </div>
 
-                            <select
+                            <StorySelect
                                 value={activeTokenId || ""}
-                                onChange={async (e) => {
-                                    const id = e.target.value;
+                                options={playerSelectOptions}
+                                placeholder="切換角色"
+                                emptyText="場上尚無玩家角色"
+                                variant="subtle"
+                                fullWidth={false}
+                                minMenuWidth={180}
+                                alignRight={true}
+                                onChange={async (id) => {
                                     if (!id) {
                                         setActiveTokenId(null);
                                         setActiveTokenName("");
+                                        setActiveTokenAvatar("");
                                         setTokenInventory([]);
                                         return;
                                     }
                                     const items = await OBR.scene.items.getItems([id]);
                                     if (items.length > 0) syncFromTokenItem(items[0]);
                                 }}
-                                className="bg-black/40 text-xs font-bold text-amber-300 rounded-full px-2.5 py-1 border border-white/15 outline-none cursor-pointer shrink-0"
-                            >
-                                <option value="" className="bg-panel-base text-gray-400">
-                                    切換角色...
-                                </option>
-                                {availableTokens.map(t => (
-                                    <option key={t.id} value={t.id} className="bg-panel-base text-white">
-                                        {t.name}
-                                    </option>
-                                ))}
-                            </select>
+                            />
                         </div>
 
                         {activeTokenId && (
-                            <p className="text-[14px] font-bold text-white leading-relaxed">
+                            <p className="text-[13px] font-bold opacity-90 leading-snug">
                                 {scenarioSentence}
                             </p>
                         )}
                     </div>
 
                     {!activeTokenId ? (
-                        <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-6 rounded-2xl border border-dashed border-current/15 bg-black/10">
-                            <FaUserCheck className="w-8 h-8 opacity-40 mb-3" />
+                        <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-6">
+                            <FaUserCheck className="w-8 h-8 opacity-35 mb-3" />
                             <p className="text-sm font-black mb-1">請先設定角色</p>
-                            <p className="text-xs opacity-70 max-w-[220px]">
-                                請由上方選單選擇角色或點選地圖代表物
+                            <p className="text-xs opacity-65 max-w-[220px]">
+                                請由右上方選單選擇玩家角色，或直接點選地圖上的角色棋子。
                             </p>
                         </div>
                     ) : (
                         <>
-                            {/* Collapsible Currency & Weight Status Card */}
-                            <div className="rounded-2xl bg-black/25 border border-current/10 mb-2.5 shrink-0 overflow-hidden">
+                            {/* Minimal Collapsible Currency & Weight Strip */}
+                            <div className="pb-2 mb-2 border-b border-current/15 shrink-0">
                                 <div
                                     onClick={() => {
                                         playClickSound();
                                         setIsWalletExpanded(prev => !prev);
                                     }}
-                                    className="px-3.5 py-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-black/20 transition-colors"
+                                    className="py-1 flex items-center justify-between gap-2 cursor-pointer"
                                 >
                                     <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
                                         <span className="flex items-center gap-1.5 text-xs font-black text-amber-400">
                                             <FaCoins className="w-3.5 h-3.5 shrink-0" />
                                             {totalGP.toFixed(2)} GP
                                         </span>
-                                        <span className="opacity-30">|</span>
+                                        <span className="opacity-25">|</span>
                                         <span className={`flex items-center gap-1.5 text-xs font-black ${weightColor}`}>
                                             <FaWeightHanging className="w-3.5 h-3.5 shrink-0" />
                                             {currentTotalWeight.toFixed(1)} / {tokenMaxWeight} lb
@@ -2997,7 +2410,7 @@ export default function LootModal() {
                                         </span>
                                     </div>
 
-                                    <div className="flex items-center gap-1 shrink-0">
+                                    <div className="flex items-center gap-1.5 shrink-0">
                                         <button
                                             type="button"
                                             onClick={(e) => {
@@ -3009,64 +2422,61 @@ export default function LootModal() {
                                                 setGoldGiftOpen(true);
                                             }}
                                             title="轉交金幣給隊友"
-                                            className="px-2 py-0.5 rounded-full bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 text-[11px] font-bold outline-none"
+                                            className="px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 text-[11px] font-bold outline-none transition-colors"
                                         >
                                             轉交金幣
                                         </button>
-                                        <button
-                                            type="button"
-                                            className="p-1 opacity-70 hover:opacity-100 outline-none"
-                                        >
+                                        <span className="opacity-65">
                                             {isWalletExpanded ? (
                                                 <FaCaretUp className="w-3.5 h-3.5" />
                                             ) : (
                                                 <FaCaretDown className="w-3.5 h-3.5" />
                                             )}
-                                        </button>
+                                        </span>
                                     </div>
                                 </div>
 
                                 {isWalletExpanded && (
-                                    <div className="px-3.5 pb-3 pt-2 border-t border-current/10 flex flex-col gap-2.5">
+                                    <div className="pt-2 flex flex-col gap-2 animate-in fade-in duration-150">
                                         <div className="flex items-center justify-between">
-                                            <span className="text-[11px] font-bold opacity-75">持有貨幣</span>
+                                            <span className="text-[11px] font-bold opacity-70">持有貨幣明細</span>
                                             <button
                                                 onClick={(e) => {
                                                     e.stopPropagation();
                                                     handleConsolidateCurrency();
                                                 }}
                                                 title="整合為金幣"
-                                                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/35 hover:bg-black/55 text-[11px] font-bold outline-none transition-colors"
+                                                className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/25 hover:bg-black/45 text-[11px] font-bold outline-none transition-colors"
                                             >
                                                 <FaArrowsRotate className="w-3 h-3 text-amber-300" /> 整合貨幣
                                             </button>
                                         </div>
 
                                         <div className="grid grid-cols-5 gap-1.5 text-center text-[11px] font-bold">
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-sky-300 block">PP</span>
                                                 {tokenCurrency.pp}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-amber-400 block">GP</span>
                                                 {tokenCurrency.gp}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-indigo-300 block">EP</span>
                                                 {tokenCurrency.ep}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-slate-300 block">SP</span>
                                                 {tokenCurrency.sp}
                                             </div>
-                                            <div className="bg-black/25 rounded-lg py-1">
+                                            <div className="bg-black/20 rounded-lg py-1">
                                                 <span className="text-orange-400 block">CP</span>
                                                 {tokenCurrency.cp}
                                             </div>
                                         </div>
 
-                                        <div className="pt-1">
-                                            <div className="w-full h-2 bg-black/40 rounded-full overflow-hidden shadow-inner">
+                                        <div>
+                                            <div className="w-full h-1.5 bg-black/35 rounded-full overflow-hidden">
                                                 <div
                                                     className={`h-full transition-all duration-500 ${barColor}`}
                                                     style={{
@@ -3077,7 +2487,7 @@ export default function LootModal() {
                                                     }}
                                                 />
                                             </div>
-                                            <div className="text-[11px] font-bold opacity-65 text-right mt-1">
+                                            <div className="text-[10px] font-bold opacity-60 text-right mt-1">
                                                 硬幣 {coinWeight.toFixed(1)} lb | 物品 {itemsWeight.toFixed(1)} lb | 容器 {containersWeight} lb
                                             </div>
                                         </div>
@@ -3085,12 +2495,12 @@ export default function LootModal() {
                                 )}
                             </div>
 
-                            {/* Inventory Filter & Icon-Only Sort Bar */}
-                            <div className="flex items-center justify-between mb-2 shrink-0">
+                            {/* Flat Inventory Filter Bar */}
+                            <div className="flex items-center justify-between pb-1.5 border-b border-current/10 shrink-0">
                                 <span className="text-xs font-bold opacity-80">
-                                    行囊物品 {filteredInventory.length}
+                                    行囊 {filteredInventory.length}
                                 </span>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1">
                                     <button
                                         type="button"
                                         onClick={() => {
@@ -3098,33 +2508,30 @@ export default function LootModal() {
                                             setInvSortMode(nextSortMode);
                                         }}
                                         title={getSortButtonTitle(invSortMode)}
-                                        className={`w-7 h-7 rounded-full flex items-center justify-center border border-current/10 transition-colors outline-none ${
+                                        className={`p-1.5 rounded-lg transition-colors outline-none ${
                                             invSortMode === "default"
-                                                ? "bg-black/25 opacity-75 hover:opacity-100"
-                                                : "bg-panel-active text-white shadow-sm"
+                                                ? "opacity-65 hover:opacity-100 hover:bg-white/10"
+                                                : "bg-panel-active/25 text-[#d8b4fe]"
                                         }`}
                                     >
                                         {renderSortIcon(invSortMode)}
                                     </button>
-                                    <select
+                                    <StorySelect
                                         value={invCategoryFilter}
-                                        onChange={(e) => setInvCategoryFilter(e.target.value)}
-                                        className="bg-black/25 text-xs font-bold rounded-full px-2.5 py-1 outline-none border border-current/10 cursor-pointer"
-                                    >
-                                        <option value="all" className="bg-panel-base text-white">全部位置</option>
-                                        {INVENTORY_CATEGORIES.map(c => (
-                                            <option key={c.id} value={c.id} className="bg-panel-base text-white">
-                                                {c.name}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        options={invLocationOptions}
+                                        onChange={setInvCategoryFilter}
+                                        variant="ghost"
+                                        fullWidth={false}
+                                        minMenuWidth={128}
+                                        alignRight={true}
+                                    />
                                 </div>
                             </div>
 
-                            {/* Inventory Items Scroll List with Yellow New-Item Indicator & Gift Button */}
-                            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-2 pr-1">
+                            {/* Flat Ledger Inventory List */}
+                            <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar divide-y divide-current/10 pr-1">
                                 {filteredInventory.length === 0 ? (
-                                    <div className="text-center py-12 opacity-60 text-xs font-bold">
+                                    <div className="text-center py-12 opacity-55 text-xs font-bold">
                                         行囊內無物品
                                     </div>
                                 ) : (
@@ -3142,7 +2549,7 @@ export default function LootModal() {
                                                         sourceLabel: `角色行囊 | ${catObj?.name || "背包"}`
                                                     });
                                                 }}
-                                                className="shrink-0 flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-black/25 border border-current/10 hover:border-current/30 cursor-pointer transition-all"
+                                                className="flex items-center justify-between gap-2 py-2.5 px-1.5 hover:bg-black/15 cursor-pointer transition-colors"
                                             >
                                                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                                     {invItem.imageUrl && (
@@ -3150,7 +2557,7 @@ export default function LootModal() {
                                                             src={invItem.imageUrl}
                                                             alt={invItem.name}
                                                             crop={invItem.imageCrop}
-                                                            containerClassName="w-10 h-10 rounded-xl shrink-0 border border-white/15 bg-black/30"
+                                                            containerClassName="w-9 h-9 rounded-lg shrink-0 border border-white/15 bg-black/25"
                                                         />
                                                     )}
                                                     <div className="min-w-0 flex-1">
@@ -3168,7 +2575,7 @@ export default function LootModal() {
                                                             >
                                                                 {invItem.name}
                                                             </span>
-                                                            <span className="text-[11px] font-mono font-bold opacity-75 shrink-0">
+                                                            <span className="text-[11px] font-mono font-bold opacity-70 shrink-0">
                                                                 x{invItem.quantity}
                                                             </span>
                                                         </div>
@@ -3176,7 +2583,7 @@ export default function LootModal() {
                                                             <span className="text-amber-400">
                                                                 {Number(invItem.cost || 0).toFixed(2)} GP
                                                             </span>
-                                                            <span>•</span>
+                                                            <span className="opacity-35">•</span>
                                                             <span>{invItem.weight || 0} lb</span>
                                                         </div>
                                                     </div>
@@ -3184,7 +2591,7 @@ export default function LootModal() {
 
                                                 <div
                                                     onClick={(e) => e.stopPropagation()}
-                                                    className="flex items-center gap-1 shrink-0"
+                                                    className="flex items-center shrink-0"
                                                 >
                                                     <button
                                                         type="button"
@@ -3198,7 +2605,7 @@ export default function LootModal() {
                                                             setGiftQty(1);
                                                         }}
                                                         title="贈與隊友"
-                                                        className="p-2 rounded-full bg-panel-active/25 hover:bg-panel-active text-[#bb99ff] hover:text-white transition-colors outline-none"
+                                                        className="p-2 rounded-lg text-[#bb99ff] hover:bg-panel-active hover:text-white transition-colors outline-none"
                                                     >
                                                         <FaHandHoldingHeart className="w-3.5 h-3.5" />
                                                     </button>
@@ -3212,6 +2619,137 @@ export default function LootModal() {
                     )}
                 </div>
             </div>
+
+            {/* DM Add / Edit Map Pin Modal */}
+            {isGM && pinEditorOpen && (
+                <div
+                    onClick={() => setPinEditorOpen(false)}
+                    className="fixed inset-0 z-[360] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-[370px] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl gap-3"
+                    >
+                        <div className="flex items-center justify-between">
+                            <h3 className="font-bold text-base">
+                                {editingPin ? "編輯探索標記點" : "新增探索標記點"}
+                            </h3>
+                            <button
+                                onClick={() => setPinEditorOpen(false)}
+                                className="text-gray-400 hover:text-white outline-none"
+                            >
+                                <FaXmark className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <input
+                            autoFocus
+                            type="text"
+                            value={formPin.name || ""}
+                            onChange={(e) => setFormPin({ ...formPin, name: e.target.value })}
+                            placeholder="探索點名稱，例如：北側密室寶箱"
+                            className="w-full bg-panel-base text-white text-sm font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
+                        />
+
+                        <input
+                            type="text"
+                            value={formPin.note || ""}
+                            onChange={(e) => setFormPin({ ...formPin, note: e.target.value })}
+                            placeholder="簡短環境提示或標記備註，選填"
+                            className="w-full bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
+                        />
+
+                        <div className="flex flex-col gap-1.5">
+                            <span className="text-[11px] font-bold text-gray-400">迷霧揭露視野範圍</span>
+                            <div className="grid grid-cols-4 gap-1.5">
+                                {LOOT_PIN_REVEAL_RADII.map(opt => {
+                                    const active = (formPin.revealRadius ?? 14) === opt.value;
+                                    return (
+                                        <button
+                                            key={opt.value}
+                                            type="button"
+                                            onClick={() => {
+                                                playClickSound();
+                                                setFormPin({ ...formPin, revealRadius: opt.value });
+                                            }}
+                                            className={`py-1.5 rounded-xl text-xs font-bold border transition-colors outline-none ${
+                                                active
+                                                    ? "bg-panel-active/25 border-panel-active text-white"
+                                                    : "bg-panel-base border-transparent text-gray-400 hover:text-white"
+                                            }`}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                            <span className="text-[11px] font-bold text-gray-400">標記光暈顏色</span>
+                            <div className="grid grid-cols-10 gap-1.5 items-center">
+                                {LOOT_PIN_COLORS.map(c => {
+                                    const active = (formPin.color || "#fbbf24") === c.id;
+                                    return (
+                                        <button
+                                            key={c.id}
+                                            type="button"
+                                            onClick={() => {
+                                                playClickSound();
+                                                setFormPin({ ...formPin, color: c.id });
+                                            }}
+                                            title={c.label}
+                                            style={{ backgroundColor: c.id }}
+                                            className={`w-6 h-6 rounded-full border-2 transition-transform outline-none justify-self-center ${
+                                                active ? "border-white scale-115 shadow-md" : "border-transparent opacity-75 hover:opacity-100"
+                                            }`}
+                                        />
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setFormPin({ ...formPin, isRevealed: !formPin.isRevealed });
+                            }}
+                            className={`w-full h-9 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 outline-none transition-colors ${
+                                formPin.isRevealed
+                                    ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
+                                    : "bg-panel-base border-transparent text-gray-400 hover:text-white"
+                            }`}
+                        >
+                            {formPin.isRevealed ? (
+                                <>
+                                    <FaEye className="w-3.5 h-3.5" /> 立即對玩家揭露此探索點
+                                </>
+                            ) : (
+                                <>
+                                    <FaEyeSlash className="w-3.5 h-3.5" /> 暫時隱藏，僅 DM 可見
+                                </>
+                            )}
+                        </button>
+
+                        <div className="flex justify-end gap-2 mt-1 pt-2 border-t border-panel-base">
+                            <button
+                                onClick={() => setPinEditorOpen(false)}
+                                className="px-4 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
+                            >
+                                取消
+                            </button>
+                            <button
+                                onClick={handleSavePin}
+                                disabled={!formPin.name?.trim()}
+                                className="px-5 py-1.5 rounded-full text-xs font-bold bg-panel-active text-white outline-none disabled:opacity-50"
+                            >
+                                儲存標記
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* Player Item Gift Modal */}
             {giftItemTarget && (
@@ -3242,23 +2780,14 @@ export default function LootModal() {
                             </span>
                         </div>
 
-                        <select
+                        <StorySelect
                             value={giftRecipientId}
-                            onChange={(e) => setGiftRecipientId(e.target.value)}
-                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none"
-                        >
-                            {availableTokens.filter(t => t.id !== activeTokenId).length === 0 ? (
-                                <option value="">無其他角色</option>
-                            ) : (
-                                availableTokens
-                                    .filter(t => t.id !== activeTokenId)
-                                    .map(t => (
-                                        <option key={t.id} value={t.id}>
-                                            {t.name}
-                                        </option>
-                                    ))
-                            )}
-                        </select>
+                            options={otherPlayerOptions}
+                            placeholder="選擇接收隊友"
+                            emptyText="場上無其他玩家角色"
+                            variant="subtle"
+                            onChange={setGiftRecipientId}
+                        />
 
                         <div className="flex items-center justify-between bg-panel-base px-3 py-2 rounded-xl">
                             <span className="text-xs font-bold text-gray-300">數量</span>
@@ -3268,7 +2797,6 @@ export default function LootModal() {
                                 max={giftItemTarget.quantity || 1}
                                 fallbackValue={1}
                                 widthClass="w-24"
-                                heightClass="h-7"
                                 onChange={setGiftQty}
                             />
                         </div>
@@ -3312,23 +2840,14 @@ export default function LootModal() {
                             </button>
                         </div>
 
-                        <select
+                        <StorySelect
                             value={goldGiftTargetId}
-                            onChange={(e) => setGoldGiftTargetId(e.target.value)}
-                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none"
-                        >
-                            {availableTokens.filter(t => t.id !== activeTokenId).length === 0 ? (
-                                <option value="">無其他角色</option>
-                            ) : (
-                                availableTokens
-                                    .filter(t => t.id !== activeTokenId)
-                                    .map(t => (
-                                        <option key={t.id} value={t.id}>
-                                            {t.name}
-                                        </option>
-                                    ))
-                            )}
-                        </select>
+                            options={otherPlayerOptions}
+                            placeholder="選擇接收隊友"
+                            emptyText="場上無其他玩家角色"
+                            variant="subtle"
+                            onChange={setGoldGiftTargetId}
+                        />
 
                         <div className="flex items-center justify-between bg-panel-base px-3 py-2 rounded-xl">
                             <span className="text-xs font-bold text-amber-400">金額 GP</span>
@@ -3364,122 +2883,6 @@ export default function LootModal() {
                 </div>
             )}
 
-            {/* DM Sub-Category Manager Modal with Hover Question Tooltip */}
-            {isGM && subCatModalOpen && (
-                <div
-                    onClick={() => setSubCatModalOpen(false)}
-                    className="fixed inset-0 z-[280] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
-                >
-                    <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="w-full max-w-[400px] max-h-[82vh] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl gap-3 overflow-hidden"
-                    >
-                        <div className="flex items-center justify-between shrink-0">
-                            <div className="flex items-center gap-2 relative">
-                                <h3 className="font-bold text-base">管理地區細項分類</h3>
-                                <div className="relative group/cathelp flex items-center">
-                                    <FaCircleQuestion className="w-3.5 h-3.5 text-gray-400 hover:text-white cursor-help transition-colors" />
-                                    <div className="absolute left-0 top-6 w-60 p-2.5 rounded-xl bg-panel-base border border-panel-inactive text-[11px] font-bold text-gray-200 shadow-xl opacity-0 pointer-events-none group-hover/cathelp:opacity-100 transition-opacity z-30 leading-relaxed">
-                                        點擊資料夾圖標新增子分類；拖曳左側把手可調整階層與順序。
-                                    </div>
-                                </div>
-                            </div>
-                            <button
-                                onClick={() => setSubCatModalOpen(false)}
-                                className="p-1 text-gray-400 hover:text-white outline-none"
-                            >
-                                <FaXmark className="w-4 h-4" />
-                            </button>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                            <input
-                                autoFocus
-                                type="text"
-                                value={newTopCatInput}
-                                onChange={(e) => setNewTopCatInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                        e.preventDefault();
-                                        createCategoryAt("", newTopCatInput);
-                                        setNewTopCatInput("");
-                                    }
-                                }}
-                                placeholder="輸入分類名稱..."
-                                className="flex-1 bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                            />
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    createCategoryAt("", newTopCatInput);
-                                    setNewTopCatInput("");
-                                }}
-                                className="px-4 py-2.5 rounded-xl bg-panel-active text-white text-xs font-bold outline-none shrink-0"
-                            >
-                                新增
-                            </button>
-                        </div>
-
-                        {draggedEntity?.type === "category" && (
-                            <div
-                                onDragOver={(e) => {
-                                    e.preventDefault();
-                                    updateDropIndicatorThrottled({ targetPath: "__MODAL_ROOT__", zone: "outer" });
-                                }}
-                                onDrop={(e) => {
-                                    e.preventDefault();
-                                    handleMoveCategoryTree(draggedEntity.id, "");
-                                    clearDragState();
-                                }}
-                                className={`py-1.5 px-3 rounded-xl border border-dashed text-center text-xs font-bold shrink-0 ${
-                                    dropIndicator?.targetPath === "__MODAL_ROOT__"
-                                        ? "border-amber-400 bg-amber-400/20 text-amber-200"
-                                        : "border-white/25 bg-panel-base text-gray-300"
-                                }`}
-                            >
-                                移至最外層
-                            </div>
-                        )}
-
-                        <div
-                            ref={modalScrollContainerRef}
-                            onDragOver={(e) => {
-                                if (draggedEntity) {
-                                    dragPointerYRef.current = e.clientY;
-                                }
-                            }}
-                            className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-0.5 pr-0.5"
-                        >
-                            {rootCategoryNodes.length === 0 ? (
-                                <p className="text-xs text-gray-500 text-center py-6 font-bold">
-                                    尚無分類
-                                </p>
-                            ) : (
-                                rootCategoryNodes.map((node, idx) => (
-                                    <div key={node.fullPath} className="flex flex-col">
-                                        {renderModalCategoryTree(node)}
-                                        {idx < rootCategoryNodes.length - 1 &&
-                                            renderDashedAddCategorySlot(
-                                                `modal-root-between-${node.fullPath}`,
-                                                "",
-                                                node.fullPath,
-                                                "新增分類"
-                                            )}
-                                    </div>
-                                ))
-                            )}
-
-                            {renderDashedAddCategorySlot(
-                                "modal-root-bottom",
-                                "",
-                                rootCategoryNodes[rootCategoryNodes.length - 1]?.fullPath,
-                                "新增分類"
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
-
             {/* DM Quick Move Item Modal */}
             {isGM && movingItem && (
                 <div
@@ -3491,7 +2894,7 @@ export default function LootModal() {
                         className="w-full max-w-[350px] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl gap-3"
                     >
                         <div className="flex items-center justify-between">
-                            <h3 className="font-bold text-base">移動位置</h3>
+                            <h3 className="font-bold text-base">移動物品位置</h3>
                             <button
                                 onClick={() => setMovingItem(null)}
                                 className="text-gray-400 hover:text-white outline-none"
@@ -3502,35 +2905,22 @@ export default function LootModal() {
 
                         <p className="text-xs font-bold text-amber-300 truncate">{movingItem.name}</p>
 
-                        <select
+                        <StorySelect
                             value={moveTargetRegionId || source.id}
-                            onChange={(e) => {
-                                setMoveTargetRegionId(e.target.value);
-                                setMoveTargetSubCat("");
+                            options={moveRegionOptions}
+                            variant="subtle"
+                            onChange={(val) => {
+                                setMoveTargetRegionId(val);
+                                setMoveTargetPinId("");
                             }}
-                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none"
-                        >
-                            {loots.map(reg => (
-                                <option key={reg.id} value={reg.id}>
-                                    地區：{reg.name}
-                                </option>
-                            ))}
-                        </select>
+                        />
 
-                        <select
-                            value={moveTargetSubCat}
-                            onChange={(e) => setMoveTargetSubCat(e.target.value)}
-                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none"
-                        >
-                            <option value="">一般發現物</option>
-                            {(
-                                loots.find(r => r.id === (moveTargetRegionId || source.id))?.subCategories || []
-                            ).map(sc => (
-                                <option key={sc} value={normalizeSubCategoryPath(sc)}>
-                                    分類：{normalizeSubCategoryPath(sc)}
-                                </option>
-                            ))}
-                        </select>
+                        <StorySelect
+                            value={moveTargetPinId}
+                            options={moveTargetPinOptions}
+                            variant="subtle"
+                            onChange={setMoveTargetPinId}
+                        />
 
                         <div className="flex justify-end gap-2 mt-1">
                             <button
@@ -3570,39 +2960,26 @@ export default function LootModal() {
                             </button>
                         </div>
 
-                        <select
+                        <StorySelect
                             value={importShopId}
-                            onChange={(e) => {
-                                setImportShopId(e.target.value);
+                            options={shopImportSelectOptions}
+                            placeholder="選擇來源商店"
+                            emptyText="無可用商店"
+                            variant="subtle"
+                            onChange={(val) => {
+                                setImportShopId(val);
                                 setSelectedImportItemIds(new Set());
                             }}
-                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none shrink-0"
-                        >
-                            {shops.length === 0 ? (
-                                <option value="">無可用商店</option>
-                            ) : (
-                                shops.map(s => (
-                                    <option key={s.id} value={s.id}>
-                                        {s.name}
-                                    </option>
-                                ))
-                            )}
-                        </select>
+                        />
 
-                        <select
-                            value={importTargetSubCat}
-                            onChange={(e) => setImportTargetSubCat(e.target.value)}
-                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none shrink-0"
-                        >
-                            <option value="">放入一般發現物</option>
-                            {orderedSubCatPaths.map(sc => (
-                                <option key={sc} value={sc}>
-                                    放入分類：{sc}
-                                </option>
-                            ))}
-                        </select>
+                        <StorySelect
+                            value={importTargetPinId}
+                            options={importPinSelectOptions}
+                            variant="subtle"
+                            onChange={setImportTargetPinId}
+                        />
 
-                        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-1.5">
+                        <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar flex flex-col gap-1.5 pr-0.5">
                             {(() => {
                                 const targetShop = shops.find(s => s.id === importShopId);
                                 const items = targetShop?.items || [];
@@ -3690,7 +3067,7 @@ export default function LootModal() {
                             </button>
                         </div>
 
-                        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-2 pr-0.5">
+                        <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar flex flex-col gap-2 pr-0.5">
                             {logs.length === 0 ? (
                                 <p className="text-xs text-gray-500 text-center my-auto font-bold">
                                     尚無紀錄
@@ -3752,7 +3129,7 @@ export default function LootModal() {
                                 containerClassName="w-full h-56 bg-black/30 border-b border-current/15 shrink-0"
                             />
                         )}
-                        <div className="p-5 overflow-y-auto no-scrollbar flex-1">
+                        <div className="p-5 overflow-y-auto editor-scrollbar flex-1">
                             <div className="flex items-start justify-between gap-2 border-b border-current/15 pb-3 mb-3">
                                 <div className="min-w-0 flex-1">
                                     <span className="text-[11px] font-bold opacity-70 block mb-0.5">
@@ -3802,10 +3179,10 @@ export default function LootModal() {
                 </div>
             )}
 
-            {/* DM Add / Edit Loot Item Modal with Two Tabs */}
+            {/* DM Add / Edit Loot Item Modal with Unified StorySelect */}
             {isGM && itemEditorOpen && (
                 <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-                    <div className="w-full max-w-[400px] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl overflow-hidden">
+                    <div className="w-full max-w-[400px] max-h-[90vh] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl overflow-hidden">
                         <div className="flex items-center justify-between mb-3 shrink-0">
                             <h3 className="font-bold text-base">
                                 {editingItem ? "編輯戰利品" : "新增戰利品"}
@@ -3818,7 +3195,7 @@ export default function LootModal() {
                             </button>
                         </div>
 
-                        <div className="flex bg-panel-base/90 rounded-2xl p-1.5 mb-4 shadow-inner shrink-0">
+                        <div className="flex bg-panel-base/90 rounded-2xl p-1 mb-3.5 shadow-inner shrink-0">
                             <button
                                 type="button"
                                 onClick={() => {
@@ -3849,186 +3226,169 @@ export default function LootModal() {
                             </button>
                         </div>
 
-                        {itemEditTab === "basic" && (
-                            <div className="flex flex-col gap-3">
-                                <input
-                                    autoFocus
-                                    type="text"
-                                    value={formItem.name || ""}
-                                    onChange={(e) => setFormItem({ ...formItem, name: e.target.value })}
-                                    placeholder="戰利品名稱"
-                                    className={`w-full bg-panel-base text-sm font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active ${
-                                        RARITY_COLORS[formItem.rarity || "none"]
-                                    }`}
-                                />
-
-                                <select
-                                    value={normalizeSubCategoryPath(formItem.subCategory)}
-                                    onChange={(e) => setFormItem({ ...formItem, subCategory: e.target.value })}
-                                    className="w-full bg-panel-base text-gray-200 text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                                >
-                                    <option value="">所屬分類：一般發現物</option>
-                                    {orderedSubCatPaths.map(sc => (
-                                        <option key={sc} value={sc}>
-                                            所屬分類：{sc}
-                                        </option>
-                                    ))}
-                                </select>
-
-                                <div className="grid grid-cols-2 gap-2">
-                                    <select
-                                        value={formItem.rarity || "none"}
-                                        onChange={(e) => setFormItem({ ...formItem, rarity: e.target.value })}
-                                        className={`bg-panel-base text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active ${
+                        <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar pr-0.5">
+                            {itemEditTab === "basic" && (
+                                <div className="flex flex-col gap-3">
+                                    <input
+                                        autoFocus
+                                        type="text"
+                                        value={formItem.name || ""}
+                                        onChange={(e) => setFormItem({ ...formItem, name: e.target.value })}
+                                        placeholder="戰利品名稱"
+                                        className={`w-full bg-panel-base text-sm font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active ${
                                             RARITY_COLORS[formItem.rarity || "none"]
                                         }`}
-                                    >
-                                        {Object.entries(RARITY_LABELS).map(([k, v]) => (
-                                            <option
-                                                key={k}
-                                                value={k}
-                                                className={`bg-panel-base font-bold ${RARITY_COLORS[k]}`}
-                                            >
-                                                稀有度：{v}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <select
-                                        value={formItem.category || "backpack"}
-                                        onChange={(e) => setFormItem({ ...formItem, category: e.target.value })}
-                                        className="bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                                    >
-                                        {INVENTORY_CATEGORIES.map(c => (
-                                            <option key={c.id} value={c.id} className="bg-panel-base">
-                                                背包位置：{c.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-
-                                <div className="grid grid-cols-3 gap-2">
-                                    <FormNumberField
-                                        label="掉落數量"
-                                        value={formItem.quantity ?? 1}
-                                        min={0}
-                                        step={1}
-                                        isInteger={true}
-                                        disabled={Boolean(formItem.isInfinite)}
-                                        onChange={(v) => setFormItem({ ...formItem, quantity: v })}
                                     />
-                                    <FormNumberField
-                                        label="單件重量 lb"
-                                        value={formItem.weight ?? 0}
-                                        min={0}
-                                        step={0.1}
-                                        onChange={(v) => setFormItem({ ...formItem, weight: v })}
+
+                                    <StorySelect
+                                        value={formItem.pinId || ""}
+                                        options={currentRegionPinOptions}
+                                        variant="subtle"
+                                        onChange={(val) => setFormItem({ ...formItem, pinId: val })}
                                     />
-                                    <FormNumberField
-                                        label="估算價值 GP"
-                                        value={formItem.cost ?? 0}
-                                        min={0}
-                                        step={0.5}
-                                        textColorClass="text-amber-400"
-                                        onChange={(v) => setFormItem({ ...formItem, cost: v })}
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <StorySelect
+                                            value={formItem.rarity || "none"}
+                                            options={raritySelectOptions}
+                                            variant="subtle"
+                                            minMenuWidth={150}
+                                            onChange={(val) => setFormItem({ ...formItem, rarity: val })}
+                                        />
+                                        <StorySelect
+                                            value={formItem.category || "backpack"}
+                                            options={itemCatSelectOptions}
+                                            variant="subtle"
+                                            minMenuWidth={150}
+                                            alignRight={true}
+                                            onChange={(val) => setFormItem({ ...formItem, category: val })}
+                                        />
+                                    </div>
+
+                                    <div className="grid grid-cols-3 gap-2">
+                                        <FormNumberField
+                                            label="掉落數量"
+                                            value={formItem.quantity ?? 1}
+                                            min={0}
+                                            step={1}
+                                            isInteger={true}
+                                            disabled={Boolean(formItem.isInfinite)}
+                                            onChange={(v) => setFormItem({ ...formItem, quantity: v })}
+                                        />
+                                        <FormNumberField
+                                            label="單件重量 lb"
+                                            value={formItem.weight ?? 0}
+                                            min={0}
+                                            step={0.1}
+                                            onChange={(v) => setFormItem({ ...formItem, weight: v })}
+                                        />
+                                        <FormNumberField
+                                            label="估算價值 GP"
+                                            value={formItem.cost ?? 0}
+                                            min={0}
+                                            step={0.5}
+                                            textColorClass="text-amber-400"
+                                            onChange={(v) => setFormItem({ ...formItem, cost: v })}
+                                        />
+                                    </div>
+
+                                    <textarea
+                                        value={formItem.description || ""}
+                                        onChange={(e) => setFormItem({ ...formItem, description: e.target.value })}
+                                        placeholder="物品描述..."
+                                        className="w-full h-20 bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none resize-none overflow-y-auto editor-scrollbar border border-transparent focus:border-panel-active leading-relaxed"
                                     />
-                                </div>
 
-                                <textarea
-                                    value={formItem.description || ""}
-                                    onChange={(e) => setFormItem({ ...formItem, description: e.target.value })}
-                                    placeholder="物品描述..."
-                                    className="w-full h-20 bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none resize-none overflow-y-auto editor-scrollbar border border-transparent focus:border-panel-active leading-relaxed"
-                                />
-
-                                <div className="grid grid-cols-3 gap-1.5">
-                                    <button
-                                        type="button"
-                                        onClick={() => setFormItem({ ...formItem, isRevealed: !formItem.isRevealed })}
-                                        className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
-                                            formItem.isRevealed
-                                                ? "bg-panel-active/20 border-panel-active text-panel-active"
-                                                : "bg-panel-base border-transparent text-gray-400"
-                                        }`}
-                                    >
-                                        {formItem.isRevealed ? "已揭露" : "暫時隱藏"}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setFormItem({ ...formItem, isInfinite: !formItem.isInfinite })}
-                                        className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
-                                            formItem.isInfinite
-                                                ? "bg-sky-500/20 border-sky-500 text-sky-300"
-                                                : "bg-panel-base border-transparent text-gray-400"
-                                        }`}
-                                    >
-                                        重複抽取
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setFormItem({ ...formItem, isCurrency: !formItem.isCurrency })}
-                                        className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
-                                            formItem.isCurrency
-                                                ? "bg-amber-500/20 border-amber-500 text-amber-400"
-                                                : "bg-panel-base border-transparent text-gray-400"
-                                        }`}
-                                    >
-                                        金錢拾取
-                                    </button>
-                                </div>
-                            </div>
-                        )}
-
-                        {itemEditTab === "image" && (
-                            <div className="flex flex-col gap-3">
-                                <div className="flex items-center gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={handlePickItemOBRAsset}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
-                                    >
-                                        <FaCloudArrowUp className="w-4 h-4 text-panel-active" /> 圖庫選圖
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => itemImageInputRef.current?.click()}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
-                                    >
-                                        <FaImage className="w-4 h-4 text-amber-400" /> 本機上傳
-                                    </button>
-                                    {formItem.imageUrl && (
+                                    <div className="grid grid-cols-3 gap-1.5">
                                         <button
                                             type="button"
-                                            onClick={() =>
-                                                setFormItem({
-                                                    ...formItem,
-                                                    imageUrl: "",
-                                                    imageCrop: { ...DEFAULT_IMAGE_CROP }
-                                                })
-                                            }
-                                            className="px-3 py-2.5 rounded-xl bg-panel-base text-xs font-bold text-red-400 hover:text-red-300 outline-none border border-panel-inactive"
+                                            onClick={() => setFormItem({ ...formItem, isRevealed: !formItem.isRevealed })}
+                                            className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
+                                                formItem.isRevealed
+                                                    ? "bg-panel-active/20 border-panel-active text-[#d8b4fe]"
+                                                    : "bg-panel-base border-transparent text-gray-400"
+                                            }`}
                                         >
-                                            移除
+                                            {formItem.isRevealed ? "已揭露" : "暫時隱藏"}
                                         </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setFormItem({ ...formItem, isInfinite: !formItem.isInfinite })}
+                                            className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
+                                                formItem.isInfinite
+                                                    ? "bg-sky-500/20 border-sky-500 text-sky-300"
+                                                    : "bg-panel-base border-transparent text-gray-400"
+                                            }`}
+                                        >
+                                            重複抽取
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setFormItem({ ...formItem, isCurrency: !formItem.isCurrency })}
+                                            className={`h-9 rounded-xl text-xs font-bold border outline-none transition-colors ${
+                                                formItem.isCurrency
+                                                    ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                                                    : "bg-panel-base border-transparent text-gray-400"
+                                            }`}
+                                        >
+                                            金錢拾取
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {itemEditTab === "image" && (
+                                <div className="flex flex-col gap-3">
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={handlePickItemOBRAsset}
+                                            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        >
+                                            <FaCloudArrowUp className="w-4 h-4 text-panel-active" /> 圖庫選圖
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => itemImageInputRef.current?.click()}
+                                            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        >
+                                            <FaImage className="w-4 h-4 text-amber-400" /> 本機上傳
+                                        </button>
+                                        {formItem.imageUrl && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setFormItem({
+                                                        ...formItem,
+                                                        imageUrl: "",
+                                                        imageCrop: { ...DEFAULT_IMAGE_CROP }
+                                                    })
+                                                }
+                                                className="px-3 py-2.5 rounded-xl bg-panel-base text-xs font-bold text-red-400 hover:text-red-300 outline-none border border-panel-inactive"
+                                            >
+                                                移除
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {formItem.imageUrl ? (
+                                        <ImageCropper
+                                            src={formItem.imageUrl}
+                                            crop={formItem.imageCrop}
+                                            aspectClassName="h-48"
+                                            onChange={(nextCrop) =>
+                                                setFormItem({ ...formItem, imageCrop: nextCrop })
+                                            }
+                                        />
+                                    ) : (
+                                        <div className="w-full h-48 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
+                                            <FaImage className="w-6 h-6 opacity-40" />
+                                            <span>尚未設定圖片</span>
+                                        </div>
                                     )}
                                 </div>
-
-                                {formItem.imageUrl ? (
-                                    <ImageCropper
-                                        src={formItem.imageUrl}
-                                        crop={formItem.imageCrop}
-                                        aspectClassName="h-48"
-                                        onChange={(nextCrop) =>
-                                            setFormItem({ ...formItem, imageCrop: nextCrop })
-                                        }
-                                    />
-                                ) : (
-                                    <div className="w-full h-48 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
-                                        <FaImage className="w-6 h-6 opacity-40" />
-                                        <span>尚未設定圖片</span>
-                                    </div>
-                                )}
-                            </div>
-                        )}
+                            )}
+                        </div>
 
                         <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-panel-base shrink-0">
                             <button
@@ -4048,7 +3408,8 @@ export default function LootModal() {
                     </div>
                 </div>
             )}
-        <LightboxOverlay
+
+            <LightboxOverlay
                 src={lightboxImage?.src || null}
                 title={lightboxImage?.title}
                 onClose={() => setLightboxImage(null)}

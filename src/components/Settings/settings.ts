@@ -1,12 +1,14 @@
+// src/components/Settings/settings.ts
 import { APP_KEY } from "../../config";
 import OBR, { GridScale } from "@owlbear-rodeo/sdk";
+import { safeJsonParse } from "../../utils";
 
 export const LOCAL_STORAGE_KEYS = {
     MOST_RECENT_SPELLS_LIST_SIZE: "most-recent-list",
     GRID_SCALING_FACTOR: "grid-scaling-factor",
     KEEP_SELECTED_TARGETS: "keep-selected-targets",
     DEFAULT_CASTER: "default-caster",
-    ANIMATION_UPDATE_RATE: "animation-update-rate",
+    ANIMATION_UPDATE_RATE: "animation-update-rate"
 };
 
 export const GLOBAL_STORAGE_KEYS = {
@@ -16,20 +18,20 @@ export const GLOBAL_STORAGE_KEYS = {
 
 export const SETTINGS_CHANNEL = `${APP_KEY}/settings`;
 
-export const DEFAULT_VALUES = {
+export const DEFAULT_VALUES: Record<string, any> = {
     [LOCAL_STORAGE_KEYS.MOST_RECENT_SPELLS_LIST_SIZE]: 10,
     [LOCAL_STORAGE_KEYS.GRID_SCALING_FACTOR]: null,
-    [LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS]: true,
+    [LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS]: false,
     [LOCAL_STORAGE_KEYS.DEFAULT_CASTER]: [],
-    [LOCAL_STORAGE_KEYS.ANIMATION_UPDATE_RATE]: 15,
+    [LOCAL_STORAGE_KEYS.ANIMATION_UPDATE_RATE]: 30,
     [GLOBAL_STORAGE_KEYS.PLAYERS_CAN_CAST_SPELLS]: true,
-    [GLOBAL_STORAGE_KEYS.SUMMONED_ENTITIES_RULE]: "caster",
-}
+    [GLOBAL_STORAGE_KEYS.SUMMONED_ENTITIES_RULE]: "caster"
+};
 
 export const GRID_UNIT_FACTORS: Record<string, number> = {
-    "ft": 1,
-    "m": 1.524,
-}
+    ft: 1,
+    m: 1.524
+};
 
 function tryComputeGridScaling(gridScale: GridScale | null) {
     if (gridScale == null) {
@@ -46,11 +48,10 @@ export async function getDefaultGridScaleFactor() {
 }
 
 export function getSettingsValue(key: string) {
-    const settingsObjectString = localStorage.getItem(`${APP_KEY}/settings`);
-    if (settingsObjectString == undefined) {
-        return DEFAULT_VALUES[key];
-    }
-    const settingsObject = JSON.parse(settingsObjectString);
+    const settingsObject = safeJsonParse<Record<string, any>>(
+        localStorage.getItem(`${APP_KEY}/settings`),
+        {}
+    );
     if (settingsObject[key] == undefined) {
         return DEFAULT_VALUES[key];
     }
@@ -58,12 +59,10 @@ export function getSettingsValue(key: string) {
 }
 
 export function setSettingsValue(key: string, value: unknown) {
-    const settingsObjectString = localStorage.getItem(`${APP_KEY}/settings`);
-    if (settingsObjectString == undefined) {
-        localStorage.setItem(`${APP_KEY}/settings`, JSON.stringify({ [key]: value }));
-        return;
-    }
-    const settingsObject = JSON.parse(settingsObjectString);
+    const settingsObject = safeJsonParse<Record<string, any>>(
+        localStorage.getItem(`${APP_KEY}/settings`),
+        {}
+    );
     settingsObject[key] = value;
     localStorage.setItem(`${APP_KEY}/settings`, JSON.stringify(settingsObject));
 }

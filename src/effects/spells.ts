@@ -67,7 +67,20 @@ function replicateSpell(variables: Variables[], targets: Target[], parameterValu
         }
     }
 }
+function createCastId(): string {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
+function spellHasPersistentLayer(blueprints: any[] | undefined): boolean {
+    if (!Array.isArray(blueprints)) return false;
+    for (const bp of blueprints) {
+        if (!bp) continue;
+        if (typeof bp.duration === "number" && bp.duration <= 0) return true;
+        if (typeof bp.loops === "number" && bp.loops <= 0) return true;
+        if (Array.isArray(bp.blueprints) && spellHasPersistentLayer(bp.blueprints)) return true;
+    }
+    return false;
+}
 function copySpellVariables(variables: Variables[], copyDelay: number) {
     if (copyDelay < 0) {
         // In the case of a negative copy delay, we don't copy the variables
@@ -314,7 +327,8 @@ export async function doSpell(spellID: string, playerID: string, isGM: boolean) 
 
     await setFirstTarget(spell.firstTargetIsCaster, targetObjects, parameterValues, replicationType, spell.maxTargets);
     replicateSpell(variables, targetObjects, parameterValues, replicationType);
-    copySpellVariables(variables, copyDelay);
+    const effectiveCopyDelay = spellHasPersistentLayer(spell.blueprints) ? -1 : copyDelay;
+    copySpellVariables(variables, effectiveCopyDelay);
 
     const error = enforceSpellRules(targetObjects, spell.minTargets, spell.maxTargets);
     if (error) {
@@ -343,6 +357,7 @@ export async function doSpell(spellID: string, playerID: string, isGM: boolean) 
     }
 
     const message = {
+        castId: createCastId(),
         instructions,
         interactions: {
             ids: Array.from(interactionIds.values()),
@@ -364,4 +379,175 @@ export async function doSpell(spellID: string, playerID: string, isGM: boolean) 
 
     // 將工具切換回預設移動模式
     await OBR.tool.activateTool("com.owlbear-rodeo.move");
+}
+export async function doSpellWithTargets(
+    spellID: string,
+    playerID: string,
+    isGM: boolean,
+    explicitTargets: Target[],
+    overrideParameters?: Record<string, unknown>
+): Promise<{ ok: boolean; error?: string }> {
+    const spell = getSpell(spellID, isGM);
+    if (spell == undefined) {
+        const msg = `Unknown spell "${spellID}"`;
+        log_error(msg);
+        return { ok: false, error: msg };
+    }
+
+    const settingsGridScaleFactor = getSettingsValue(LOCAL_STORAGE_KEYS.GRID_SCALING_FACTOR);
+    const gridScaleFactor = settingsGridScaleFactor != null
+        ? settingsGridScaleFactor
+        : await getDefaultGridScaleFactor();
+
+    const replicationType = spell.replicate ?? "no";
+    const copyDelay = spell.copy ?? 150;
+    const parameterValuesString = localStorage.getItem(`${APP_KEY}/spell-parameters/${spellID}`);
+    const parameterValues: Record<string, any> = parameterValuesString ? JSON.parse(parameterValuesString) : {};
+
+    if (overrideParameters && typeof overrideParameters === "object") {
+        Object.assign(parameterValues, overrideParameters);
+    }
+
+    for (const parameter of spell.parameters ?? []) {
+        if (parameterValues[parameter.id] == undefined) {
+            parameterValues[parameter.id] = parameter.defaultValue;
+        }
+        if (parameter.id === "radius" || parameter.id === "length" || parameter.id === "size") {
+            parameterValues[parameter.id] *= gridScaleFactor as number;
+        }
+    }
+
+    const targetObjects: Target[] = explicitTargets.map(t => ({
+        id: t.id,
+        position: { x: t.position.x, y: t.position.y },
+        size: t.size || 1,
+        count: t.count ?? 1
+    }));
+
+    if (spell.minTargets != undefined && targetObjects.length < spell.minTargets) {
+        await setFirstTarget(spell.firstTargetIsCaster, targetObjects, parameterValues, replicationType, spell.maxTargets);
+    }
+
+    const ruleError = enforceSpellRules(targetObjects, spell.minTargets, spell.maxTargets);
+    if (ruleError) {
+        return { ok: false, error: ruleError };
+    }
+
+    const instructions: EffectInstruction[] = [];
+    const interactionIds = new Set<string>();
+    let interactionCount = 0;
+    const variables: Variables[] = [];
+
+    replicateSpell(variables, targetObjects, parameterValues, replicationType);
+    const effectiveCopyDelay = spellHasPersistentLayer(spell.blueprints) ? -1 : copyDelay;
+    copySpellVariables(variables, effectiveCopyDelay);
+
+    for (let replicaIndex = 0; replicaIndex < variables.length; replicaIndex++) {
+        const variableSet = variables[replicaIndex];
+        variableSet.globalTargets = targetObjects;
+        const { value, error } = resolveBlueprint(spell.blueprints ?? [], variableSet);
+        if (error) {
+            return { ok: false, error };
+        }
+        const replicaInstructions = value?.instructions ?? [];
+        if (copyDelay > 0 && replicaIndex > 0) {
+            applyReplicaDelay(replicaInstructions, copyDelay * replicaIndex);
+        }
+        instructions.push(...replicaInstructions);
+        for (const interaction of value?.interactions?.ids ?? []) {
+            interactionIds.add(interaction);
+        }
+        interactionCount += value?.interactions?.count ?? 0;
+    }
+
+    const message = {
+        castId: createCastId(),
+        instructions,
+        interactions: {
+            ids: Array.from(interactionIds.values()),
+            count: interactionCount,
+        },
+        spellData: {
+            name: spellID,
+            caster: playerID
+        }
+    };
+    await OBR.broadcast.sendMessage(MESSAGE_CHANNEL, message, { destination: "ALL" });
+    return { ok: true };
+}
+// Cast an unsaved draft spell directly onto the current map for testing
+export async function previewSpellOnMap(
+    spell: Spell,
+    explicitTargets: Target[],
+    localOnly: boolean = true
+): Promise<{ ok: boolean; error?: string }> {
+    const settingsGridScaleFactor = getSettingsValue(LOCAL_STORAGE_KEYS.GRID_SCALING_FACTOR);
+    const gridScaleFactor =
+        settingsGridScaleFactor != null
+            ? settingsGridScaleFactor
+            : await getDefaultGridScaleFactor();
+
+    const replicationType = spell.replicate ?? "no";
+    const copyDelay = spell.copy ?? 150;
+    const parameterValues: Record<string, any> = {};
+
+    for (const parameter of spell.parameters ?? []) {
+        parameterValues[parameter.id] = parameter.defaultValue;
+        if (parameter.id === "radius" || parameter.id === "length" || parameter.id === "size") {
+            parameterValues[parameter.id] = (Number(parameterValues[parameter.id]) || 1) * (gridScaleFactor as number);
+        }
+    }
+
+    const targetObjects: Target[] = explicitTargets.map(t => ({
+        id: t.id,
+        position: { x: t.position.x, y: t.position.y },
+        size: t.size || 1,
+        count: t.count ?? 1
+    }));
+
+    const instructions: EffectInstruction[] = [];
+    const interactionIds = new Set<string>();
+    let interactionCount = 0;
+    const variables: Variables[] = [];
+
+    replicateSpell(variables, targetObjects, parameterValues, replicationType);
+    const effectiveCopyDelay = spellHasPersistentLayer(spell.blueprints) ? -1 : copyDelay;
+    copySpellVariables(variables, effectiveCopyDelay);
+
+    for (let replicaIndex = 0; replicaIndex < variables.length; replicaIndex++) {
+        const variableSet = variables[replicaIndex];
+        variableSet.globalTargets = targetObjects;
+        const { value, error } = resolveBlueprint(spell.blueprints ?? [], variableSet);
+        if (error) {
+            return { ok: false, error };
+        }
+        const replicaInstructions = value?.instructions ?? [];
+        if (copyDelay > 0 && replicaIndex > 0) {
+            applyReplicaDelay(replicaInstructions, copyDelay * replicaIndex);
+        }
+        instructions.push(...replicaInstructions);
+        for (const interaction of value?.interactions?.ids ?? []) {
+            interactionIds.add(interaction);
+        }
+        interactionCount += value?.interactions?.count ?? 0;
+    }
+
+    const playerId = await OBR.player.getId();
+    const message = {
+        castId: createCastId(),
+        instructions,
+        interactions: {
+            ids: Array.from(interactionIds.values()),
+            count: interactionCount
+        },
+        spellData: {
+            name: spell.name || "測試法術",
+            caster: playerId
+        }
+    };
+
+    await OBR.broadcast.sendMessage(MESSAGE_CHANNEL, message, {
+        destination: localOnly ? "LOCAL" : "ALL"
+    });
+    return { ok: true };
 }

@@ -12,7 +12,9 @@ import {
     FaXmark,
     FaImage,
     FaCloudArrowUp,
-    FaStamp
+    FaStamp,
+    FaCaretDown,
+    FaCaretUp
 } from "react-icons/fa6";
 import { LegacyItem } from "./types";
 import { useStoryData } from "./store";
@@ -25,6 +27,7 @@ import {
     DEFAULT_IMAGE_CROP,
     openGlobalImageViewer
 } from "./ImageCropper";
+import { ThemeSwatchPicker } from "./StoryDropdown";
 
 export const ACTIVE_LEGACY_STORAGE_KEY = "eu.armindo.embers/active-legacy-id";
 export const ACTIVE_LEGACY_EDIT_KEY = "eu.armindo.embers/active-legacy-edit";
@@ -45,7 +48,6 @@ function playLegacyOpenSound() {
     } catch (e) {}
 }
 
-// Strip formatting markers for clean single-line preview in sidebar
 function getCleanPreviewText(raw: string): string {
     if (!raw) return "";
     return raw
@@ -61,9 +63,9 @@ function getCleanPreviewText(raw: string): string {
 
 export default function LegacyTab() {
     const { legacies, isGM, saveLegacies, broadcastLegacy } = useStoryData();
-    const [modalOpen, setModalOpen] = useState(false);
-    const [editModalTab, setEditModalTab] = useState<"basic" | "banner">("basic");
-    const [pickerSection, setPickerSection] = useState<"none" | "theme" | "seal">("none");
+    const [editorOpen, setEditorOpen] = useState(false);
+    const [editTab, setEditTab] = useState<"basic" | "banner">("basic");
+    const [showSealPicker, setShowSealPicker] = useState(false);
     const [broadcastModalOpen, setBroadcastModalOpen] = useState(false);
     const [legacyToBroadcast, setLegacyToBroadcast] = useState<string | null>(null);
     const [editingLegacy, setEditingLegacy] = useState<LegacyItem | null>(null);
@@ -125,7 +127,7 @@ export default function LegacyTab() {
         const isCreating = !editingLegacy;
         const newItem: LegacyItem = {
             id: editingLegacy?.id || Date.now().toString(36),
-            name: form.name || "未知文件",
+            name: form.name?.trim() || "未知文件",
             description: editingLegacy?.description ?? form.description ?? "",
             themeId: form.themeId || "standard",
             backgroundImageUrl: form.backgroundImageUrl || "",
@@ -142,7 +144,7 @@ export default function LegacyTab() {
         saveLegacies(
             editingLegacy ? legacies.map(l => (l.id === editingLegacy.id ? newItem : l)) : [...legacies, newItem]
         );
-        setModalOpen(false);
+        setEditorOpen(false);
         if (isCreating) {
             openCentralLegacyReader(newItem, true);
         }
@@ -189,6 +191,7 @@ export default function LegacyTab() {
     };
 
     const visibleLegacies = isGM ? legacies : legacies.filter(l => l.isVisible);
+    const activeSealObj = WAX_SEAL_OPTIONS[form.sealType || "none"] || WAX_SEAL_OPTIONS.none;
 
     return (
         <div className="relative px-1">
@@ -206,8 +209,8 @@ export default function LegacyTab() {
                     <button
                         onClick={() => {
                             setEditingLegacy(null);
-                            setEditModalTab("basic");
-                            setPickerSection("none");
+                            setEditTab("basic");
+                            setShowSealPicker(false);
                             setForm({
                                 isVisible: false,
                                 themeId: "standard",
@@ -216,7 +219,7 @@ export default function LegacyTab() {
                                 backgroundImageUrl: "",
                                 imageCrop: { ...DEFAULT_IMAGE_CROP }
                             });
-                            setModalOpen(true);
+                            setEditorOpen(true);
                             playClickSound();
                         }}
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-panel-inactive hover:bg-panel-active text-white rounded-full transition-colors outline-none"
@@ -249,7 +252,6 @@ export default function LegacyTab() {
                                 !legacy.isVisible ? "opacity-85" : ""
                             }`}
                         >
-                            {/* Sidebar Banner Image (Click to inspect full banner artwork) */}
                             {legacy.backgroundImageUrl && (
                                 <div
                                     onClick={() => openGlobalImageViewer(legacy.backgroundImageUrl!, legacy.name)}
@@ -350,10 +352,10 @@ export default function LegacyTab() {
                                             onClick={() => {
                                                 playClickSound();
                                                 setEditingLegacy(legacy);
-                                                setEditModalTab("basic");
-                                                setPickerSection("none");
+                                                setEditTab("basic");
+                                                setShowSealPicker(false);
                                                 setForm(legacy);
-                                                setModalOpen(true);
+                                                setEditorOpen(true);
                                             }}
                                             className="p-1.5 text-sky-300 hover:text-white outline-none transition-colors"
                                             title="設定外觀與橫幅"
@@ -393,7 +395,7 @@ export default function LegacyTab() {
                 <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
                     <div className="w-full max-w-[300px] flex flex-col shadow-2xl rounded-2xl bg-panel-content p-5 border border-panel-inactive">
                         <h3 className="font-bold text-white mb-4">選擇廣播對象</h3>
-                        <div className="flex flex-col gap-2 mb-6 max-h-[30vh] overflow-y-auto no-scrollbar">
+                        <div className="flex flex-col gap-2 mb-6 max-h-[30vh] overflow-y-auto editor-scrollbar pr-0.5">
                             <label className="flex items-center gap-2 text-sm text-gray-300 cursor-pointer p-2 hover:bg-panel-inactive rounded transition-colors">
                                 <input
                                     type="checkbox"
@@ -445,237 +447,214 @@ export default function LegacyTab() {
                 </div>
             )}
 
-            {/* Create / Edit Legacy Appearance & Sidebar Banner Modal */}
-            {modalOpen && (
-                <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-in fade-in">
-                    <div className="w-full max-w-[390px] max-h-[88vh] flex flex-col shadow-2xl rounded-2xl bg-panel-content p-5 border border-panel-inactive overflow-hidden">
-                        <div className="flex items-center justify-between mb-3 shrink-0">
-                            <h3 className="font-bold text-white text-base">
-                                {editingLegacy ? "遺留物外觀設定" : "建立新遺留物"}
-                            </h3>
-                            <button
-                                onClick={() => setModalOpen(false)}
-                                className="text-gray-400 hover:text-white outline-none"
-                            >
-                                <FaXmark className="w-4 h-4" />
-                            </button>
-                        </div>
+            {/* Full-Panel Sidebar Legacy Appearance & Banner Editor */}
+            {isGM && editorOpen && (
+                <div className="fixed inset-0 z-[160] flex flex-col p-3.5 bg-panel-base text-white box-border overflow-hidden animate-in fade-in duration-150">
+                    <div className="flex items-center justify-between mb-2.5 shrink-0">
+                        <h3 className="text-base font-bold text-white">
+                            {editingLegacy ? "遺留物外觀設定" : "建立新遺留物"}
+                        </h3>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setEditorOpen(false);
+                            }}
+                            className="p-1 text-gray-400 hover:text-white outline-none"
+                        >
+                            <FaXmark className="w-4 h-4" />
+                        </button>
+                    </div>
 
-                        <div className="flex bg-panel-base/90 rounded-2xl p-1.5 mb-4 shadow-inner shrink-0">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    playClickSound();
-                                    setEditModalTab("basic");
-                                }}
-                                className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
-                                    editModalTab === "basic"
-                                        ? "bg-panel-inactive text-[#bb99ff] shadow-sm border-white/10"
-                                        : "text-gray-400 hover:text-gray-200 border-transparent"
-                                }`}
-                            >
-                                紙張與印章
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    playClickSound();
-                                    setEditModalTab("banner");
-                                }}
-                                className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
-                                    editModalTab === "banner"
-                                        ? "bg-panel-inactive text-[#bb99ff] shadow-sm border-white/10"
-                                        : "text-gray-400 hover:text-gray-200 border-transparent"
-                                }`}
-                            >
-                                列表橫幅圖
-                            </button>
-                        </div>
+                    <div className="flex bg-panel-content p-1 rounded-2xl mb-3 shadow-inner shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setEditTab("basic");
+                            }}
+                            className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
+                                editTab === "basic"
+                                    ? "bg-panel-inactive text-[#bb99ff] shadow-sm border-white/10"
+                                    : "text-gray-400 hover:text-gray-200 border-transparent"
+                            }`}
+                        >
+                            紙張與印章
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setEditTab("banner");
+                            }}
+                            className={`flex-1 py-1.5 text-xs font-bold rounded-xl transition-all outline-none border ${
+                                editTab === "banner"
+                                    ? "bg-panel-inactive text-[#bb99ff] shadow-sm border-white/10"
+                                    : "text-gray-400 hover:text-gray-200 border-transparent"
+                            }`}
+                        >
+                            列表橫幅圖
+                        </button>
+                    </div>
 
-                        {editModalTab === "basic" && (
-                            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col gap-3 pr-0.5">
-                                <input
-                                    autoFocus
-                                    type="text"
-                                    value={form.name || ""}
-                                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                                    placeholder="信件或文件標題"
-                                    className="w-full bg-panel-base text-white text-sm font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active shadow-inner"
-                                />
-
-                                {/* Visual Swatch Trigger Buttons */}
-                                <div className="grid grid-cols-2 gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            playClickSound();
-                                            setPickerSection(prev => (prev === "theme" ? "none" : "theme"));
-                                        }}
-                                        className={`flex items-center gap-2 p-2.5 rounded-xl bg-panel-base border text-left transition-colors outline-none ${
-                                            pickerSection === "theme"
-                                                ? "border-panel-active"
-                                                : "border-transparent hover:border-white/15"
-                                        }`}
-                                    >
-                                        <span
-                                            style={{
-                                                backgroundColor:
-                                                    (LEGACY_THEMES[form.themeId || "standard"] || LEGACY_THEMES.standard).bg,
-                                                color:
-                                                    (LEGACY_THEMES[form.themeId || "standard"] || LEGACY_THEMES.standard).text
-                                            }}
-                                            className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-black border border-white/20 shrink-0"
-                                        >
-                                            字
-                                        </span>
-                                        <div className="min-w-0 flex-1">
-                                            <span className="text-[10px] text-gray-400 block">信紙風格</span>
-                                            <span className="text-xs font-bold text-white truncate block">
-                                                {(LEGACY_THEMES[form.themeId || "standard"] || LEGACY_THEMES.standard).label}
-                                            </span>
-                                        </div>
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            playClickSound();
-                                            setPickerSection(prev => (prev === "seal" ? "none" : "seal"));
-                                        }}
-                                        className={`flex items-center gap-2 p-2.5 rounded-xl bg-panel-base border text-left transition-colors outline-none ${
-                                            pickerSection === "seal"
-                                                ? "border-panel-active"
-                                                : "border-transparent hover:border-white/15"
-                                        }`}
-                                    >
-                                        <span
-                                            style={{
-                                                backgroundColor:
-                                                    form.sealType && form.sealType !== "none"
-                                                        ? (WAX_SEAL_OPTIONS[form.sealType] || WAX_SEAL_OPTIONS.crimson).innerColor
-                                                        : "#3d4051"
-                                            }}
-                                            className="w-6 h-6 rounded-full flex items-center justify-center border border-white/20 shrink-0"
-                                        >
-                                            {form.sealType && form.sealType !== "none" ? (
-                                                renderWaxSealIcon(
-                                                    form.sealType,
-                                                    (WAX_SEAL_OPTIONS[form.sealType] || WAX_SEAL_OPTIONS.crimson).iconColor,
-                                                    "w-3 h-3"
-                                                )
-                                            ) : (
-                                                <FaStamp className="w-3 h-3 text-gray-400" />
-                                            )}
-                                        </span>
-                                        <div className="min-w-0 flex-1">
-                                            <span className="text-[10px] text-gray-400 block">火漆印章</span>
-                                            <span className="text-xs font-bold text-white truncate block">
-                                                {(WAX_SEAL_OPTIONS[form.sealType || "none"] || WAX_SEAL_OPTIONS.none).label}
-                                            </span>
-                                        </div>
-                                    </button>
+                    <div className="flex-1 min-h-0 overflow-y-auto editor-scrollbar pr-0.5 flex flex-col gap-3 pb-2">
+                        {editTab === "basic" && (
+                            <>
+                                <div className="flex flex-col gap-1">
+                                    <span className="text-[11px] font-bold text-gray-400 ml-1">標題</span>
+                                    <input
+                                        autoFocus
+                                        type="text"
+                                        value={form.name || ""}
+                                        onChange={(e) => setForm({ ...form, name: e.target.value })}
+                                        placeholder="信件或文件標題"
+                                        className="w-full bg-panel-content text-white text-sm font-bold rounded-xl px-3 py-2 outline-none border border-panel-inactive/60 focus:border-panel-active shadow-inner"
+                                    />
                                 </div>
 
-                                {/* Visual Paper Theme Grid */}
-                                {pickerSection === "theme" && (
-                                    <div className="grid grid-cols-2 gap-1.5 p-2 rounded-xl bg-panel-base border border-panel-inactive max-h-44 overflow-y-auto no-scrollbar">
-                                        {Object.entries(LEGACY_THEMES).map(([k, v]) => {
-                                            const active = (form.themeId || "standard") === k;
-                                            return (
-                                                <button
-                                                    key={k}
-                                                    type="button"
-                                                    onClick={() => {
-                                                        playClickSound();
-                                                        setForm({ ...form, themeId: k });
-                                                        setPickerSection("none");
-                                                    }}
-                                                    className={`flex items-center gap-2 p-1.5 rounded-lg border text-left transition-all outline-none ${
-                                                        active
-                                                            ? "border-panel-active bg-panel-active/20"
-                                                            : "border-transparent hover:bg-panel-inactive/60"
-                                                    }`}
-                                                >
-                                                    <span
-                                                        style={{ backgroundColor: v.bg, color: v.text }}
-                                                        className="w-5 h-5 rounded flex items-center justify-center text-[10px] font-black border border-white/20 shrink-0"
-                                                    >
-                                                        字
-                                                    </span>
-                                                    <span className="text-[11px] font-bold text-gray-200 truncate">
-                                                        {v.label}
-                                                    </span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                )}
+                                <div className="flex flex-col gap-1">
+                                    <span className="text-[11px] font-bold text-gray-400 ml-1">信紙風格</span>
+                                    <ThemeSwatchPicker
+                                        value={form.themeId || "standard"}
+                                        defaultThemeId="standard"
+                                        onChange={(themeId) => setForm({ ...form, themeId })}
+                                    />
+                                </div>
 
-                                {/* Visual Wax Seal Grid */}
-                                {pickerSection === "seal" && (
-                                    <div className="grid grid-cols-2 gap-1.5 p-2 rounded-xl bg-panel-base border border-panel-inactive max-h-44 overflow-y-auto no-scrollbar">
-                                        {Object.entries(WAX_SEAL_OPTIONS).map(([k, v]) => {
-                                            const active = (form.sealType || "none") === k;
-                                            return (
-                                                <button
-                                                    key={k}
-                                                    type="button"
-                                                    onClick={() => {
-                                                        playClickSound();
-                                                        setForm({ ...form, sealType: k });
-                                                        setPickerSection("none");
-                                                    }}
-                                                    className={`flex items-center gap-2 p-1.5 rounded-lg border text-left transition-all outline-none ${
-                                                        active
-                                                            ? "border-panel-active bg-panel-active/20"
-                                                            : "border-transparent hover:bg-panel-inactive/60"
-                                                    }`}
-                                                >
-                                                    <span
-                                                        style={{
-                                                            backgroundColor: k === "none" ? "#3d4051" : v.innerColor
+                                <div className="flex flex-col gap-1">
+                                    <span className="text-[11px] font-bold text-gray-400 ml-1">火漆印章</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            playClickSound();
+                                            setShowSealPicker(prev => !prev);
+                                        }}
+                                        className={`w-full flex items-center justify-between bg-panel-content text-white text-xs font-bold rounded-xl px-3 py-2 outline-none border transition-colors ${
+                                            showSealPicker
+                                                ? "border-panel-active"
+                                                : "border-panel-inactive/60 hover:border-white/20"
+                                        }`}
+                                    >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <span
+                                                style={{
+                                                    backgroundColor:
+                                                        form.sealType && form.sealType !== "none"
+                                                            ? activeSealObj.innerColor
+                                                            : "#3d4051"
+                                                }}
+                                                className="w-5 h-5 rounded-full flex items-center justify-center border border-white/20 shrink-0"
+                                            >
+                                                {form.sealType && form.sealType !== "none" ? (
+                                                    renderWaxSealIcon(
+                                                        form.sealType,
+                                                        activeSealObj.iconColor,
+                                                        "w-2.5 h-2.5"
+                                                    )
+                                                ) : (
+                                                    <FaStamp className="w-2.5 h-2.5 text-gray-400" />
+                                                )}
+                                            </span>
+                                            <span className="truncate">{activeSealObj.label}</span>
+                                        </div>
+                                        {showSealPicker ? (
+                                            <FaCaretUp className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                                        ) : (
+                                            <FaCaretDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                                        )}
+                                    </button>
+
+                                    {showSealPicker && (
+                                        <div className="grid grid-cols-2 gap-1.5 p-2 rounded-xl bg-panel-content border border-panel-inactive max-h-36 overflow-y-auto editor-scrollbar mt-0.5">
+                                            {Object.entries(WAX_SEAL_OPTIONS).map(([k, v]) => {
+                                                const active = (form.sealType || "none") === k;
+                                                return (
+                                                    <button
+                                                        key={k}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            playClickSound();
+                                                            setForm({ ...form, sealType: k });
+                                                            setShowSealPicker(false);
                                                         }}
-                                                        className="w-5 h-5 rounded-full flex items-center justify-center border border-white/20 shrink-0"
+                                                        className={`flex items-center gap-2 p-1.5 rounded-lg border text-left transition-all outline-none ${
+                                                            active
+                                                                ? "border-panel-active bg-panel-active/20"
+                                                                : "border-transparent hover:bg-panel-inactive/60"
+                                                        }`}
                                                     >
-                                                        {k === "none" ? (
-                                                            <FaXmark className="w-2.5 h-2.5 text-gray-400" />
-                                                        ) : (
-                                                            renderWaxSealIcon(k, v.iconColor, "w-2.5 h-2.5")
-                                                        )}
-                                                    </span>
-                                                    <span className="text-[11px] font-bold text-gray-200 truncate">
-                                                        {v.label}
-                                                    </span>
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-                                )}
+                                                        <span
+                                                            style={{
+                                                                backgroundColor: k === "none" ? "#3d4051" : v.innerColor
+                                                            }}
+                                                            className="w-5 h-5 rounded-full flex items-center justify-center border border-white/20 shrink-0"
+                                                        >
+                                                            {k === "none" ? (
+                                                                <FaXmark className="w-2.5 h-2.5 text-gray-400" />
+                                                            ) : (
+                                                                renderWaxSealIcon(k, v.iconColor, "w-2.5 h-2.5")
+                                                            )}
+                                                        </span>
+                                                        <span className="text-[11px] font-bold text-gray-200 truncate">
+                                                            {v.label}
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
 
-                                <input
-                                    type="text"
-                                    value={form.signer || ""}
-                                    onChange={(e) => setForm({ ...form, signer: e.target.value })}
-                                    placeholder="信末署名（選填）"
-                                    className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-transparent focus:border-panel-active"
-                                />
-                            </div>
+                                <div className="flex flex-col gap-1">
+                                    <span className="text-[11px] font-bold text-gray-400 ml-1">信末署名</span>
+                                    <input
+                                        type="text"
+                                        value={form.signer || ""}
+                                        onChange={(e) => setForm({ ...form, signer: e.target.value })}
+                                        placeholder="選填，顯示於信件結尾"
+                                        className="w-full bg-panel-content text-white text-xs font-bold rounded-xl px-3 py-2 outline-none border border-panel-inactive/60 focus:border-panel-active shadow-inner"
+                                    />
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        playClickSound();
+                                        setForm({ ...form, isVisible: !form.isVisible });
+                                    }}
+                                    className={`w-full h-10 rounded-xl text-xs font-bold outline-none border flex items-center justify-center gap-1.5 transition-colors ${
+                                        form.isVisible
+                                            ? "bg-panel-active/20 border-panel-active text-[#d8b4fe]"
+                                            : "bg-panel-content border-panel-inactive/60 text-gray-400 hover:text-white"
+                                    }`}
+                                >
+                                    {form.isVisible ? (
+                                        <>
+                                            <FaEye className="w-3.5 h-3.5" /> 對玩家公開中
+                                        </>
+                                    ) : (
+                                        <>
+                                            <FaEyeSlash className="w-3.5 h-3.5" /> 僅 DM 可見，尚未公開
+                                        </>
+                                    )}
+                                </button>
+                            </>
                         )}
 
-                        {editModalTab === "banner" && (
-                            <div className="flex flex-col gap-3">
+                        {editTab === "banner" && (
+                            <>
                                 <div className="flex items-center gap-2">
                                     <button
                                         type="button"
                                         onClick={handlePickOBRBanner}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-content hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
                                     >
                                         <FaCloudArrowUp className="w-4 h-4 text-panel-active" /> 圖庫選圖
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => bgFileInputRef.current?.click()}
-                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-base hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
+                                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-panel-content hover:bg-panel-inactive text-xs font-bold text-gray-200 outline-none border border-panel-inactive transition-colors"
                                     >
                                         <FaImage className="w-4 h-4 text-amber-400" /> 本機上傳
                                     </button>
@@ -689,7 +668,7 @@ export default function LegacyTab() {
                                                     imageCrop: { ...DEFAULT_IMAGE_CROP }
                                                 })
                                             }
-                                            className="px-3 py-2.5 rounded-xl bg-panel-base text-xs font-bold text-red-400 hover:text-red-300 outline-none border border-panel-inactive"
+                                            className="px-3 py-2.5 rounded-xl bg-panel-content text-xs font-bold text-rose-400 hover:text-rose-300 outline-none border border-panel-inactive"
                                         >
                                             移除
                                         </button>
@@ -700,36 +679,38 @@ export default function LegacyTab() {
                                     <ImageCropper
                                         src={form.backgroundImageUrl}
                                         crop={form.imageCrop}
-                                        aspectClassName="h-36"
+                                        aspectClassName="h-48"
                                         onChange={(nextCrop) => setForm({ ...form, imageCrop: nextCrop })}
                                     />
                                 ) : (
-                                    <div className="w-full h-36 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
+                                    <div className="w-full h-48 rounded-xl bg-panel-content border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
                                         <FaImage className="w-6 h-6 opacity-40" />
                                         <span>尚未設定列表橫幅圖</span>
                                     </div>
                                 )}
-                            </div>
+                            </>
                         )}
+                    </div>
 
-                        <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-panel-base shrink-0">
-                            <button
-                                onClick={() => {
-                                    playClickSound();
-                                    setModalOpen(false);
-                                }}
-                                className="px-4 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
-                            >
-                                取消
-                            </button>
-                            <button
-                                onClick={handleSave}
-                                disabled={!form.name?.trim()}
-                                className="px-5 py-1.5 rounded-full text-xs font-bold bg-panel-active text-white outline-none disabled:opacity-50"
-                            >
-                                {editingLegacy ? "儲存設定" : "建立並開始編輯"}
-                            </button>
-                        </div>
+                    <div className="flex gap-2 pt-3 border-t border-panel-inactive/60 shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setEditorOpen(false);
+                            }}
+                            className="flex-1 py-2 rounded-xl text-sm font-bold border border-gray-500 text-gray-300 hover:text-white outline-none transition-colors"
+                        >
+                            取消
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleSave}
+                            disabled={!form.name?.trim()}
+                            className="flex-1 py-2 rounded-xl text-sm font-bold bg-panel-active text-white outline-none disabled:opacity-45 hover:opacity-90 transition-opacity"
+                        >
+                            {editingLegacy ? "儲存設定" : "建立並開始編輯"}
+                        </button>
                     </div>
                 </div>
             )}

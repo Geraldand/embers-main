@@ -66,8 +66,17 @@ export interface ShopItem {
     quantity: number;
     isVisible?: boolean;
     isAttuned?: boolean;
-    // Mark item as a service
+    // Mark item as an intangible service
     isService?: boolean;
+    // Highlight item as shop signature or daily special
+    isFeatured?: boolean;
+}
+
+export interface ShopkeeperDialogue {
+    idle?: string[];
+    buy?: string[];
+    sell?: string[];
+    broke?: string[];
 }
 
 export interface Shop {
@@ -76,6 +85,9 @@ export interface Shop {
     description: string;
     scenarioKey?: string;
     customScenarios?: string[];
+    shopkeeperName?: string;
+    shopkeeperAvatarUrl?: string;
+    shopkeeperDialogue?: ShopkeeperDialogue;
     themeId?: string;
     backgroundImageUrl?: string;
     imageCrop?: ImageCrop;
@@ -93,10 +105,24 @@ export interface LogEntry {
     message: string;
 }
 
-// src/components/StoryManager/types.ts
+export interface LootMapPin {
+    id: string;
+    name: string;
+    // Normalized coordinates from 0 to 100 on the map image
+    x: number;
+    y: number;
+    iconKey?: string;
+    color?: string;
+    note?: string;
+    // Circular fog reveal radius in percentage of the shorter map edge
+    revealRadius?: number;
+    isRevealed: boolean;
+    revealedAt?: number;
+}
 
 export interface LootItem extends ShopItem {
     subCategory?: string;
+    pinId?: string;
     isInfinite?: boolean;
     isRevealed?: boolean;
     isCurrency?: boolean;
@@ -111,14 +137,15 @@ export interface LootSource {
     themeId?: string;
     backgroundImageUrl?: string;
     imageCrop?: ImageCrop;
+    mapImageUrl?: string;
+    mapFogEnabled?: boolean;
+    mapPins?: LootMapPin[];
     subCategories?: string[];
     hiddenSubCategories?: string[];
     items: LootItem[];
     isVisible: boolean;
     createdAt: number;
 }
-
-// src/components/StoryManager/types.ts
 
 export interface LegacyAttachment {
     url: string;

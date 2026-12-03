@@ -1,363 +1,593 @@
-import "./CustomSpells.css";
-
-import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Fade, FormControl, MenuItem, Select, Typography } from "@mui/material";
+// src/components/CustomSpells.tsx
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import OBR from "@owlbear-rodeo/sdk";
 import {
+    FaArrowsRotate,
     FaCirclePlus,
     FaCopy,
     FaDownload,
+    FaFilm,
+    FaMagnifyingGlass,
     FaPencil,
     FaTrash,
     FaUpload,
+    FaWandMagicSparkles,
+    FaXmark
 } from "react-icons/fa6";
-import OBR, { Theme } from "@owlbear-rodeo/sdk";
-import { Spell, Spells } from "../types/spells";
-import { downloadFileFromString, loadJSONFile } from "../utils";
-import { getSpell, spellIDs } from "../effects/spells";
-import { newSpellModalID } from "../views/NewSpellModal";
-import { useCallback, useEffect, useRef, useState } from "react";
-
-import { APP_KEY } from "../config";
-import { Modal } from "@owlbear-rodeo/sdk/lib/types/Modal";
-import { log_info } from "../logging";
-import { useOBR } from "../react-obr/providers";
+import { APP_KEY, ASSET_LOCATION } from "../config";
 import { constants } from "../constants";
+import { Spell, Spells } from "../types/spells";
+import { getSpell, spellIDs } from "../effects/spells";
+import { sendSpellsUpdate } from "../effects/localSpells";
+import { newSpellModalID } from "../views/NewSpellModal";
+import { StorySelect, StorySelectOption } from "./StoryManager/StoryDropdown";
+import { useOBR } from "../react-obr/providers";
+import {
+    downloadFileFromString,
+    loadJSONFile,
+    playClickSound,
+    safeJsonParse
+} from "../utils";
 
-type ModalType = "choose-spell" | "remove-all-spells";
-
-const newSpellModal: Modal = {
-    id: newSpellModalID,
-    url: "/new-spell-modal",
-    fullScreen: false,
-};
-
-function getSpellModalSize(
-    viewWidth: number,
-    viewHeight: number
-): [number, number] {
-    const aspectRatio = Math.min(viewWidth / viewHeight, 1.5);
-    const width = Math.min(800, viewWidth - 100);
-    const height = width / aspectRatio;
+function getWorkshopModalSize(viewWidth: number, viewHeight: number): [number, number] {
+    const width = Math.min(1220, Math.max(820, Math.floor(viewWidth * 0.92)));
+    const height = Math.min(760, Math.max(520, Math.floor(viewHeight * 0.88)));
     return [width, height];
 }
 
-function removeSpells(spells: string[]) {
-    for (const spell of spells) {
-        localStorage.removeItem(`${APP_KEY}/spells/${spell}`);
-    }
-    const spellListJSON = localStorage.getItem(constants.SPELL_LIST_METADATA_KEY) ?? "[]";
-    const spellList = (JSON.parse(spellListJSON) as string[]).filter(
-        (s) => !spells.includes(s)
-    );
-    localStorage.setItem(constants.SPELL_LIST_METADATA_KEY, JSON.stringify(spellList));
-    OBR.scene.setMetadata({ [constants.SPELL_LIST_METADATA_KEY]: spellList });
-}
-
-function removeAllSpells() {
-    const spellListJSON = localStorage.getItem(constants.SPELL_LIST_METADATA_KEY) ?? "[]";
-    const spellList = JSON.parse(spellListJSON) as string[];
-    for (const spell of spellList) {
-        localStorage.removeItem(`${APP_KEY}/spells/${spell}`);
-    }
-    localStorage.setItem(constants.SPELL_LIST_METADATA_KEY, "[]");
-    OBR.scene.setMetadata({ [constants.SPELL_LIST_METADATA_KEY]: [] });
-}
-
-function addSpells(spells: Spells | null) {
-    if (spells == null) {
-        OBR.notification.show("Invalid spell JSON", "ERROR");
-        return;
-    }
-    let added = 0,
-        overridden = 0;
-    const spellListJSON = localStorage.getItem(constants.SPELL_LIST_METADATA_KEY) ?? "[]";
-    const spellList = JSON.parse(spellListJSON) as string[];
-    for (const [spellID, spell] of Object.entries(spells)) {
-        added++;
-        if (spellList.includes(spellID)) {
-            overridden++;
-        } else {
-            spellList.push(spellID);
-        }
-        localStorage.setItem(
-            `${APP_KEY}/spells/${spellID}`,
-            JSON.stringify(spell)
-        );
-    }
-    localStorage.setItem(constants.SPELL_LIST_METADATA_KEY, JSON.stringify(spellList));
-    OBR.scene.setMetadata({ [constants.SPELL_LIST_METADATA_KEY]: spellList });
-    log_info(
-        `Added ${added} new spell(s) from file (${overridden} overridden)`
-    );
-    OBR.notification.show(
-        `Successfully added ${added} new spell(s)`,
-        "SUCCESS"
-    );
-}
-
-function verifySpells(spells: unknown) {
+function verifySpells(spells: unknown): Spells | null {
     if (spells == null || typeof spells !== "object" || Array.isArray(spells)) {
         return null;
     }
     for (const [key, spell] of Object.entries(spells)) {
-        if (
-            typeof key !== "string" ||
-            typeof spell !== "object" ||
-            Array.isArray(spell)
-        ) {
+        if (typeof key !== "string" || typeof spell !== "object" || Array.isArray(spell)) {
             return null;
         }
     }
     return spells as Spells;
 }
 
+function resolveSpellThumbUrl(spell: Spell): string | null {
+    if (spell.thumbnail) {
+        if (/^https?:\/\//i.test(spell.thumbnail) || spell.thumbnail.startsWith("data:")) {
+            return spell.thumbnail;
+        }
+        return `${ASSET_LOCATION}/${spell.thumbnail}`;
+    }
+    const firstCustomImg = (spell.blueprints || []).find(
+        bp => bp.customAsset?.url && bp.customAsset.mime !== "video/webm"
+    );
+    return firstCustomImg?.customAsset?.url || null;
+}
+
 export default function CustomSpells() {
     const obr = useOBR();
-    const [customSpells, setCustomSpells] = useState<string[]>([]);
-    const [modalOpened, setModalOpened] = useState<ModalType | null>(null);
-    const [selectedSpellID, setSelectedSpellID] = useState("");
-    const [theme, setTheme] = useState<Theme>();
-    const mainDiv = useRef<HTMLDivElement>(null);
+    const [customSpellIds, setCustomSpellIds] = useState<string[]>([]);
+    const [searchKeyword, setSearchKeyword] = useState<string>("");
+    const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
+    const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
+    const [clearAllDialogOpen, setClearAllDialogOpen] = useState<boolean>(false);
+    const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const [statusNotice, setStatusNotice] = useState<string | null>(null);
+    const [refreshTick, setRefreshTick] = useState<number>(0);
+
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-    const exportCustomSpells = useCallback(() => {
-        const spells: Spells = {};
-        for (const spellID of customSpells) {
-            const spellJSON = localStorage.getItem(
-                `${APP_KEY}/spells/${spellID}`
-            );
-            if (spellJSON == undefined) {
-                continue;
-            }
-            const spell = JSON.parse(spellJSON);
-            spells[spellID] = spell;
-        }
-        downloadFileFromString(JSON.stringify(spells), "spell-export.json");
-    }, [customSpells]);
+    const showNotice = useCallback((msg: string) => {
+        setStatusNotice(msg);
+        window.setTimeout(() => {
+            setStatusNotice(prev => (prev === msg ? null : prev));
+        }, 2400);
+    }, []);
 
-    const openOBRModal = useCallback((spellId?: string) => {
+    // Persist spell ID list across localStorage, room metadata, and current scene metadata
+    const persistSpellList = useCallback(async (nextList: string[]) => {
+        const cleanList = Array.from(new Set(nextList.filter(Boolean)));
+        localStorage.setItem(constants.SPELL_LIST_METADATA_KEY, JSON.stringify(cleanList));
+        setCustomSpellIds(cleanList);
+        setRefreshTick(t => t + 1);
+
+        try {
+            await Promise.all([
+                OBR.scene.setMetadata({ [constants.SPELL_LIST_METADATA_KEY]: cleanList }),
+                OBR.room.setMetadata({ [constants.SPELL_LIST_METADATA_KEY]: cleanList })
+            ]);
+            sendSpellsUpdate("all");
+        } catch {
+            // Scene may not be ready yet; localStorage copy remains intact
+        }
+    }, []);
+
+    // Merge spell lists from localStorage, room metadata, and scene metadata so spells persist across map switches
+    const loadAndReconcileSpells = useCallback(async () => {
+        const localList = safeJsonParse<string[]>(
+            localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
+            []
+        );
+
+        let sceneList: string[] = [];
+        let roomList: string[] = [];
+        if (OBR.isReady) {
+            try {
+                const [sceneMeta, roomMeta] = await Promise.all([
+                    OBR.scene.getMetadata(),
+                    OBR.room.getMetadata()
+                ]);
+                if (Array.isArray(sceneMeta[constants.SPELL_LIST_METADATA_KEY])) {
+                    sceneList = sceneMeta[constants.SPELL_LIST_METADATA_KEY] as string[];
+                }
+                if (Array.isArray(roomMeta[constants.SPELL_LIST_METADATA_KEY])) {
+                    roomList = roomMeta[constants.SPELL_LIST_METADATA_KEY] as string[];
+                }
+            } catch {
+                // Ignore metadata read errors before scene is open
+            }
+        }
+
+        const merged = Array.from(new Set([...localList, ...roomList, ...sceneList])).filter(
+            id => getSpell(`$.${id}`, true) !== undefined
+        );
+        setCustomSpellIds(merged);
+        setRefreshTick(t => t + 1);
+
+        // Restore missing scene metadata automatically when GM switches to another map
+        if (OBR.isReady && obr.player?.role === "GM" && merged.length > sceneList.length) {
+            OBR.scene.setMetadata({ [constants.SPELL_LIST_METADATA_KEY]: merged }).catch(() => {});
+        }
+    }, [obr.player?.role]);
+
+    useEffect(() => {
+        if (!obr.ready) return;
+        loadAndReconcileSpells();
+
+        const unsubScene = OBR.scene.onMetadataChange(() => {
+            loadAndReconcileSpells();
+        });
+        const unsubRoom = OBR.room.onMetadataChange(() => {
+            loadAndReconcileSpells();
+        });
+        const onStorage = (e: StorageEvent) => {
+            if (
+                e.key === constants.SPELL_LIST_METADATA_KEY ||
+                (e.key && e.key.startsWith(`${APP_KEY}/spells/`))
+            ) {
+                loadAndReconcileSpells();
+            }
+        };
+        window.addEventListener("storage", onStorage);
+
+        return () => {
+            unsubScene();
+            unsubRoom();
+            window.removeEventListener("storage", onStorage);
+        };
+    }, [obr.ready, loadAndReconcileSpells]);
+
+    const openWorkshopModal = useCallback((spellId?: string) => {
+        playClickSound();
         Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]).then(
             ([viewWidth, viewHeight]) => {
-                const [width, height] = getSpellModalSize(
-                    viewWidth,
-                    viewHeight
-                );
-                let url = newSpellModal.url;
-                if (spellId) {
-                    url += `/${spellId}`;
-                }
-
+                const [width, height] = getWorkshopModalSize(viewWidth, viewHeight);
+                const url = spellId ? `/new-spell-modal/${spellId}` : "/new-spell-modal";
                 OBR.modal.open({
-                    ...newSpellModal,
+                    id: newSpellModalID,
                     url,
                     width,
                     height,
+                    fullScreen: false
                 });
             }
         );
     }, []);
 
-    const closeModal = () => {
-        setModalOpened(null);
+    const handleDeleteSpell = async (spellID: string) => {
+        playClickSound();
+        localStorage.removeItem(`${APP_KEY}/spells/${spellID}`);
+        const next = customSpellIds.filter(id => id !== spellID);
+        await persistSpellList(next);
+        setConfirmDeleteId(null);
+        showNotice("已刪除自訂法術");
     };
 
-    useEffect(() => {
-        if (!obr.ready) {
+    const handleRemoveAllSpells = async () => {
+        playClickSound();
+        for (const id of customSpellIds) {
+            localStorage.removeItem(`${APP_KEY}/spells/${id}`);
+        }
+        await persistSpellList([]);
+        setClearAllDialogOpen(false);
+        showNotice("已清空全部自訂法術");
+    };
+
+    const handleExportSpells = () => {
+        playClickSound();
+        const bundle: Spells = {};
+        for (const id of customSpellIds) {
+            const raw = localStorage.getItem(`${APP_KEY}/spells/${id}`);
+            if (!raw) continue;
+            const parsed = safeJsonParse<Spell | null>(raw, null);
+            if (parsed) bundle[id] = parsed;
+        }
+        downloadFileFromString(JSON.stringify(bundle, null, 2), "embers_custom_spells.json");
+        showNotice(`已匯出 ${Object.keys(bundle).length} 項自訂法術`);
+    };
+
+    const handleImportSpells = async (spells: Spells | null) => {
+        if (!spells) {
+            OBR.notification.show("法術 JSON 格式無效", "ERROR");
             return;
         }
-
-        OBR.theme.getTheme().then(theme => setTheme(theme));
-        return OBR.theme.onChange(theme => setTheme(theme));
-    }, [obr.ready]);
-
-    useEffect(() => {
-        OBR.scene.getMetadata().then((metadata) => {
-            if (
-                metadata[constants.SPELL_LIST_METADATA_KEY] &&
-                Array.isArray(metadata[constants.SPELL_LIST_METADATA_KEY])
-            ) {
-                setCustomSpells(metadata[constants.SPELL_LIST_METADATA_KEY] as string[]);
+        const nextList = [...customSpellIds];
+        let count = 0;
+        for (const [id, spell] of Object.entries(spells)) {
+            const cleanId = id.replace(/^\$\./, "").trim();
+            if (!cleanId) continue;
+            localStorage.setItem(`${APP_KEY}/spells/${cleanId}`, JSON.stringify(spell));
+            if (!nextList.includes(cleanId)) {
+                nextList.push(cleanId);
             }
-        });
-        return OBR.scene.onMetadataChange((metadata) => {
-            if (
-                metadata[constants.SPELL_LIST_METADATA_KEY] &&
-                Array.isArray(metadata[constants.SPELL_LIST_METADATA_KEY])
-            ) {
-                setCustomSpells(metadata[constants.SPELL_LIST_METADATA_KEY] as string[]);
-            }
-        });
-    }, [obr.ready]);
+            count++;
+        }
+        await persistSpellList(nextList);
+        showNotice(`已匯入 ${count} 項自訂法術並同步全房`);
+    };
+
+    const handleCopySpellCode = (spellID: string) => {
+        playClickSound();
+        navigator.clipboard?.writeText(`$.${spellID}`).catch(() => {});
+        showNotice(`已複製代碼：$.${spellID}`);
+    };
+
+    const handleManualSyncAll = () => {
+        playClickSound();
+        sendSpellsUpdate("all");
+        showNotice("已向全房玩家推送最新法術庫");
+    };
+
+    // Build displayed custom spell rows
+    const resolvedSpells = useMemo(() => {
+        void refreshTick;
+        const kw = searchKeyword.trim().toLowerCase();
+        return customSpellIds
+            .map(id => {
+                const spell = getSpell(`$.${id}`, true);
+                return spell ? { id, spell } : null;
+            })
+            .filter((entry): entry is { id: string; spell: Spell } => entry !== null)
+            .filter(({ id, spell }) => {
+                if (!kw) return true;
+                return (
+                    id.toLowerCase().includes(kw) ||
+                    (spell.name || "").toLowerCase().includes(kw)
+                );
+            })
+            .sort((a, b) => (a.spell.name || a.id).localeCompare(b.spell.name || b.id, "zh-Hant"));
+    }, [customSpellIds, searchKeyword, refreshTick]);
+
+    const templateOptions: StorySelectOption[] = useMemo(() => {
+        const builtinOpts = spellIDs
+            .slice()
+            .sort((a, b) => a.localeCompare(b))
+            .map(id => {
+                const sp = getSpell(id, true);
+                return sp ? { value: id, label: sp.name || id } : null;
+            })
+            .filter((o): o is StorySelectOption => o !== null);
+        return builtinOpts;
+    }, []);
 
     return (
-        <div className="custom-spells" ref={mainDiv}>
+        <div className="flex flex-col gap-3 px-1 pb-6 text-white font-sans select-none">
             <input
                 ref={fileInputRef}
-                style={{ display: "none" }}
-                accept=".json"
                 type="file"
-                onChange={(event) =>
-                    loadJSONFile(event, (json) => addSpells(verifySpells(json)))
-                }
+                accept=".json"
+                className="hidden"
+                onChange={e => loadJSONFile(e, json => handleImportSpells(verifySpells(json)))}
             />
-            <div className="custom-spells-section">
-                <Typography variant="h6" className="title spellbook-options">
-                    Custom Spells
-                    <FaCirclePlus
-                        style={{ marginLeft: "0.5rem", cursor: "pointer" }}
-                        onClick={() => openOBRModal()}
-                        title="Add a new custom spell"
+
+            {statusNotice && (
+                <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[300] px-4 py-1.5 rounded-full bg-slate-200/95 text-slate-950 border border-white shadow-lg text-xs font-black animate-in fade-in slide-in-from-top-2 duration-150 pointer-events-none">
+                    {statusNotice}
+                </div>
+            )}
+
+            {/* Header & Primary Workshop Entry */}
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-panel-inactive">
+                <div className="flex items-center gap-2 min-w-0">
+                    <FaWandMagicSparkles className="w-4 h-4 text-[#bb99ff] shrink-0" />
+                    <h3 className="text-sm font-black text-white truncate">自訂法術工坊</h3>
+                    <span className="text-[11px] font-mono font-bold text-gray-400">
+                        {customSpellIds.length}
+                    </span>
+                </div>
+
+                <button
+                    type="button"
+                    onClick={() => openWorkshopModal()}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-black bg-panel-active hover:brightness-110 text-white shadow-sm outline-none transition-all shrink-0"
+                >
+                    <FaCirclePlus className="w-3.5 h-3.5" /> 新增法術
+                </button>
+            </div>
+
+            {/* Search & Compact Utility Strip */}
+            <div className="flex items-center justify-between gap-2">
+                <div className="flex-1 min-w-0 flex items-center border-b border-panel-inactive focus-within:border-panel-active px-1 py-1 transition-colors">
+                    <FaMagnifyingGlass className="w-3 h-3 text-gray-400 mr-1.5 shrink-0" />
+                    <input
+                        type="text"
+                        value={searchKeyword}
+                        onChange={e => setSearchKeyword(e.target.value)}
+                        placeholder="搜尋法術名稱或代碼..."
+                        className="flex-1 min-w-0 bg-transparent text-xs font-bold text-white outline-none placeholder:text-gray-500"
                     />
-                    <FaCopy
-                        title="Add a new custom spell based off of an existing one"
-                        style={{ marginLeft: "0.5rem", cursor: "pointer" }}
-                        onClick={() => setModalOpened("choose-spell")}
-                    />
-                    <FaUpload
-                        title="Import a list of spells"
-                        style={{ marginLeft: "0.5rem", cursor: "pointer" }}
-                        onClick={() => fileInputRef.current?.click?.()}
-                    />
-                    <FaDownload
-                        title="Export this list of spells"
-                        style={{ marginLeft: "0.5rem", cursor: "pointer" }}
-                        onClick={exportCustomSpells}
-                    />
-                    <FaTrash
-                        title="Delete all custom spells"
-                        style={{ marginLeft: "0.5rem", cursor: "pointer" }}
-                        onClick={() => setModalOpened("remove-all-spells")}
-                    />
-                </Typography>
-                {customSpells.length == 0 && <p>No custom spells yet.</p>}
-                <ul className="custom-spells-list">
-                    {customSpells.map(spellID => ([spellID, getSpell(`$.${spellID}`, true)] as [string, Spell])).filter(spell => spell[1] != undefined).sort((a, b) => a[1].name?.localeCompare?.(b[1].name ?? "") ?? 0).map(([spellID, spell]) => {
+                    {searchKeyword && (
+                        <button
+                            type="button"
+                            onClick={() => setSearchKeyword("")}
+                            className="text-gray-400 hover:text-white outline-none"
+                        >
+                            <FaXmark className="w-3 h-3" />
+                        </button>
+                    )}
+                </div>
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            playClickSound();
+                            setSelectedTemplateId("");
+                            setCopyDialogOpen(true);
+                        }}
+                        title="複製現有法術並魔改"
+                        className="p-1.5 rounded-lg text-gray-300 hover:text-white hover:bg-white/10 outline-none transition-colors"
+                    >
+                        <FaCopy className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        title="匯入法術包 JSON"
+                        className="p-1.5 rounded-lg text-gray-300 hover:text-white hover:bg-white/10 outline-none transition-colors"
+                    >
+                        <FaUpload className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleExportSpells}
+                        disabled={customSpellIds.length === 0}
+                        title="匯出全部自訂法術包"
+                        className="p-1.5 rounded-lg text-gray-300 hover:text-white hover:bg-white/10 disabled:opacity-35 outline-none transition-colors"
+                    >
+                        <FaDownload className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleManualSyncAll}
+                        disabled={customSpellIds.length === 0}
+                        title="立即推送法術庫給全房玩家"
+                        className="p-1.5 rounded-lg text-sky-300 hover:text-white hover:bg-white/10 disabled:opacity-35 outline-none transition-colors"
+                    >
+                        <FaArrowsRotate className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            playClickSound();
+                            setClearAllDialogOpen(true);
+                        }}
+                        disabled={customSpellIds.length === 0}
+                        title="清空全部自訂法術"
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-rose-400 hover:bg-white/10 disabled:opacity-35 outline-none transition-colors"
+                    >
+                        <FaTrash className="w-3.5 h-3.5" />
+                    </button>
+                </div>
+            </div>
+
+            {/* Flat Ledger List of Custom Spells */}
+            {resolvedSpells.length === 0 ? (
+                <div className="py-10 px-4 rounded-2xl border border-dashed border-panel-inactive bg-panel-content/40 text-center flex flex-col items-center gap-2">
+                    <FaWandMagicSparkles className="w-6 h-6 text-[#bb99ff] opacity-60" />
+                    <p className="text-xs font-bold text-gray-300">
+                        {customSpellIds.length === 0
+                            ? "尚無自訂法術"
+                            : "找不到符合條件的自訂法術"}
+                    </p>
+                    {customSpellIds.length === 0 && (
+                        <p className="text-[11px] text-gray-400 leading-relaxed max-w-[240px]">
+                            點擊右上角「新增法術」即可開啟拼貼工坊，自由疊加內建特效、GitHub Pages WebM 與 OBR 圖庫素材。
+                        </p>
+                    )}
+                </div>
+            ) : (
+                <div className="divide-y divide-white/10 border-t border-white/10">
+                    {resolvedSpells.map(({ id, spell }) => {
+                        const thumbUrl = resolveSpellThumbUrl(spell);
+                        const layerCount = Array.isArray(spell.blueprints)
+                            ? spell.blueprints.length
+                            : 0;
+                        const hasExternal = (spell.blueprints || []).some(bp => Boolean(bp.customAsset));
+
                         return (
-                            <li key={spellID} className="custom-spells-item">
-                                <p>{spell?.name ?? "N/A"}</p>
-                                <div className="row">
-                                    <FaPencil
-                                        className="clickable custom-spell-action"
-                                        onClick={() =>
-                                            openOBRModal(
-                                                encodeURIComponent(
-                                                    `$.${spellID}`
-                                                )
-                                            )
-                                        }
-                                        title="Edit this spell"
-                                    />
-                                    <FaTrash
-                                        className="clickable custom-spell-action"
-                                        onClick={() => removeSpells([spellID])}
-                                        title="Delete this spell (PERMANENT!)"
-                                    />
+                            <div
+                                key={id}
+                                className="flex items-center justify-between gap-2.5 py-2.5 px-1.5 hover:bg-white/5 transition-colors group"
+                            >
+                                <div
+                                    onClick={() => openWorkshopModal(encodeURIComponent(`$.${id}`))}
+                                    className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                                >
+                                    {thumbUrl ? (
+                                        <img
+                                            src={thumbUrl}
+                                            alt=""
+                                            className="w-9 h-9 rounded-lg object-cover bg-black/40 border border-white/10 shrink-0"
+                                        />
+                                    ) : (
+                                        <div className="w-9 h-9 rounded-lg bg-panel-content border border-panel-inactive flex items-center justify-center shrink-0">
+                                            <FaFilm className="w-3.5 h-3.5 text-[#bb99ff]" />
+                                        </div>
+                                    )}
+
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="text-sm font-bold text-white truncate">
+                                                {spell.name || id}
+                                            </span>
+                                            <span className="text-[10px] font-bold text-[#d8b4fe] shrink-0">
+                                                {layerCount} 層
+                                            </span>
+                                            {hasExternal && (
+                                                <span className="text-[10px] font-bold text-sky-300 shrink-0">
+                                                    外部
+                                                </span>
+                                            )}
+                                        </div>
+                                        <span className="block text-[11px] font-mono text-gray-400 truncate mt-0.5">
+                                            $.{id}
+                                        </span>
+                                    </div>
                                 </div>
-                            </li>
+
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleCopySpellCode(id)}
+                                        title={`複製角色卡代碼 $.${id}`}
+                                        className="p-1.5 rounded-lg text-gray-400 hover:text-amber-300 hover:bg-white/10 outline-none transition-colors"
+                                    >
+                                        <FaCopy className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => openWorkshopModal(encodeURIComponent(`$.${id}`))}
+                                        title="在法術工坊編輯與試放"
+                                        className="p-1.5 rounded-lg text-gray-300 hover:text-white hover:bg-white/10 outline-none transition-colors"
+                                    >
+                                        <FaPencil className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            confirmDeleteId === id
+                                                ? handleDeleteSpell(id)
+                                                : setConfirmDeleteId(id)
+                                        }
+                                        onMouseLeave={() => setConfirmDeleteId(null)}
+                                        title={confirmDeleteId === id ? "再次點擊確認刪除" : "刪除自訂法術"}
+                                        className={`p-1.5 rounded-lg outline-none transition-colors ${
+                                            confirmDeleteId === id
+                                                ? "bg-rose-600 text-white"
+                                                : "text-gray-400 hover:text-rose-400 hover:bg-white/10"
+                                        }`}
+                                    >
+                                        {confirmDeleteId === id ? (
+                                            <FaXmark className="w-3 h-3" />
+                                        ) : (
+                                            <FaTrash className="w-3 h-3" />
+                                        )}
+                                    </button>
+                                </div>
+                            </div>
                         );
                     })}
-                </ul>
-            </div>
-            <Dialog
-                open={modalOpened === "choose-spell"}
-                onClose={closeModal}
-                slots={{ transition: Fade }}
-                slotProps={{ transition: { timeout: 300 }, paper: { sx: { backgroundColor: theme?.background?.paper } } }}
-                fullWidth
-                maxWidth="sm"
-            >
-                <DialogTitle>
-                    Choose the spell to copy:
-                </DialogTitle>
+                </div>
+            )}
 
-                <DialogContent>
-                    <FormControl fullWidth sx={{ mt: 2 }}>
-                        <Select
-                            labelId="select-spell-label"
-                            value={selectedSpellID}
-                            onChange={(event) => setSelectedSpellID(event.target.value)}
-                            label="Spell"
-                            inputProps={{
-                                MenuProps: {
-                                    MenuListProps: {
-                                        sx: {
-                                            backgroundColor: theme?.background?.paper
-                                        }
-                                    }
-                                }
-                            }}
-                        >
-                            <MenuItem disabled value="" >
-                                Select a spell
-                            </MenuItem>
-                            {spellIDs
-                                .sort((a, b) => a.localeCompare(b))
-                                .map((spellID) => {
-                                    const spell = getSpell(spellID, true);
-                                    if (spell == undefined) return null;
-                                    return (
-                                        <MenuItem key={spellID} value={spellID}>
-                                            {spell.name}
-                                        </MenuItem>
-                                    );
-                                })}
-                        </Select>
-                    </FormControl>
-                </DialogContent>
-
-                <DialogActions sx={{ justifyContent: "space-evenly", padding: "2rem" }}>
-                    <Button
-                        variant="contained"
-                        onClick={() => {
-                            closeModal();
-                            openOBRModal(selectedSpellID);
-                        }}
+            {/* Modal: Copy Built-in Spell to Remix in Workshop */}
+            {copyDialogOpen && (
+                <div
+                    onClick={() => setCopyDialogOpen(false)}
+                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-150"
+                >
+                    <div
+                        onClick={e => e.stopPropagation()}
+                        className="w-full max-w-[340px] rounded-2xl bg-panel-content border border-panel-inactive p-5 flex flex-col gap-3 shadow-2xl"
                     >
-                        Add
-                    </Button>
-                    <Button variant="outlined" onClick={closeModal}>
-                        Cancel
-                    </Button>
-                </DialogActions>
-            </Dialog>
-            <Dialog
-                open={modalOpened === "remove-all-spells"}
-                onClose={closeModal}
-                slots={{ transition: Fade }}
-                slotProps={{ transition: { timeout: 300 }, paper: { sx: { backgroundColor: theme?.background?.paper } } }}
-                fullWidth
-                maxWidth="sm"
-            >
-                <DialogTitle>
-                    <Typography variant="h6">Delete spell group</Typography>
-                </DialogTitle>
+                        <div className="flex items-center justify-between">
+                            <h4 className="text-sm font-black text-white">複製現有法術魔改</h4>
+                            <button
+                                type="button"
+                                onClick={() => setCopyDialogOpen(false)}
+                                className="text-gray-400 hover:text-white outline-none"
+                            >
+                                <FaXmark className="w-4 h-4" />
+                            </button>
+                        </div>
 
-                <DialogContent>
-                    <Typography variant="body1" gutterBottom>
-                        <strong>
-                            Are you sure you want to delete <b>all</b> your custom
-                            spells?{" "}
-                        </strong>
-                        This action is irreversible unless you have previously
-                        exported this list of spells.
-                    </Typography>
-                </DialogContent>
+                        <p className="text-xs text-gray-300 leading-relaxed">
+                            選擇一個內建法術作為起點，載入工坊後即可自由增減圖層、調整延遲與替換外部特效。
+                        </p>
 
-                <Box sx={{ alignItems: "center", padding: "2rem", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                    <Button variant="outlined" color="inherit" onClick={closeModal}>
-                        Cancel
-                    </Button>
-                    <Button
-                        variant="contained"
-                        color="primary"
-                        onClick={() => {
-                            closeModal();
-                            removeAllSpells();
-                        }}
+                        <StorySelect
+                            value={selectedTemplateId}
+                            options={templateOptions}
+                            placeholder="選擇要複製的內建法術..."
+                            variant="subtle"
+                            onChange={setSelectedTemplateId}
+                        />
+
+                        <div className="flex justify-end gap-2 pt-2 border-t border-panel-base">
+                            <button
+                                type="button"
+                                onClick={() => setCopyDialogOpen(false)}
+                                className="px-4 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!selectedTemplateId}
+                                onClick={() => {
+                                    const target = selectedTemplateId;
+                                    setCopyDialogOpen(false);
+                                    openWorkshopModal(encodeURIComponent(target));
+                                }}
+                                className="px-5 py-1.5 rounded-full text-xs font-black bg-panel-active text-white outline-none disabled:opacity-45"
+                            >
+                                開啟工坊
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal: Confirm Clear All Custom Spells */}
+            {clearAllDialogOpen && (
+                <div
+                    onClick={() => setClearAllDialogOpen(false)}
+                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-150"
+                >
+                    <div
+                        onClick={e => e.stopPropagation()}
+                        className="w-full max-w-[330px] rounded-2xl bg-panel-content border border-panel-inactive p-5 flex flex-col gap-3 shadow-2xl"
                     >
-                        Yes, delete all spells
-                    </Button>
-                </Box>
-            </Dialog>
+                        <h4 className="text-sm font-black text-rose-400">確認清空全部自訂法術</h4>
+                        <p className="text-xs text-gray-300 leading-relaxed">
+                            確定要永久移除全部 {customSpellIds.length} 項自訂法術嗎？建議清空前先點擊匯出按鈕保留備份檔。
+                        </p>
+                        <div className="flex justify-end gap-2 pt-2 border-t border-panel-base">
+                            <button
+                                type="button"
+                                onClick={() => setClearAllDialogOpen(false)}
+                                className="px-4 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleRemoveAllSpells}
+                                className="px-4 py-1.5 rounded-full text-xs font-black bg-rose-600 hover:bg-rose-500 text-white outline-none"
+                            >
+                                確定清空
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

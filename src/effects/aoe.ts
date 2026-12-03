@@ -1,5 +1,6 @@
+// src/effects/aoe.ts
 import { Layer, Metadata } from "@owlbear-rodeo/sdk";
-import { buildEffectImage, getEffect, getVariantName, registerEffect } from "./effects";
+import { EffectVisualOptions, buildEffectImage, getEffect, getVariantName, registerEffect } from "./effects";
 
 import { AOEEffectProperties } from "../types/aoe";
 import { log_error } from "../logging";
@@ -14,7 +15,8 @@ export async function aoe(
     variant?: number,
     forcedVariant?: number,
     spellName?: string,
-    spellCaster?: string
+    spellCaster?: string,
+    visualOpts?: EffectVisualOptions
 ) {
     const effect = getEffect(aoeEffectProperties.name);
     if (effect == undefined) {
@@ -22,10 +24,10 @@ export async function aoe(
         return;
     }
 
-    // 引擎傳進來的 size 已經是格子數，直接使用即可
+    // Use grid squares directly as passed from the blueprint engine
     let sizeInSquares = aoeEffectProperties.size;
     if (!sizeInSquares || sizeInSquares <= 0) {
-        sizeInSquares = 1; 
+        sizeInSquares = 1;
     }
 
     const effectVariantName = getVariantName(aoeEffectProperties.name, sizeInSquares * effect.dpi);
@@ -48,16 +50,20 @@ export async function aoe(
         duration,
         loops,
         metadata,
-        layer || "ATTACHMENT", 
-        zIndex ?? 100, 
+        layer || "ATTACHMENT",
+        zIndex ?? 100,
         spellName,
-        spellCaster
+        spellCaster,
+        visualOpts
     );
 
     if (result == undefined) {
         return;
     }
-    
+
     const { image, effectDuration } = result;
-    await registerEffect([image.build()], effectDuration, spellCaster);
+    await registerEffect([image.build()], effectDuration, spellCaster, {
+        ...visualOpts,
+        dpi: aoeEffectProperties.dpi
+    });
 }

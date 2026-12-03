@@ -59,14 +59,15 @@ function deleteLocalSpells(roomId: string, spellList: [string, string][]) {
 }
 
 function addLocalSpells(roomId: string, spells: Record<string, Spell>) {
-    const spellList = Object.entries(spells).map(([spellIDs, spell]) => [spellIDs, objectHash.sha1(spell)]);
+    const spellList = Object.entries(spells).map(([spellIDs, spell]) => [spellIDs, objectHash.sha1(spell)] as [string, string]);
     const currentSpellListJSON = localStorage.getItem(`${constants.SPELL_LIST_METADATA_KEY}/${roomId}`);
-    // Replace risky JSON.parse
     const currentSpellList = safeJsonParse<[string, string][]>(currentSpellListJSON, []);
     const currentSpellMap = new Map(currentSpellList);
-    const newSpellList = [...currentSpellList, ...spellList.filter(s => !currentSpellMap.has(s[0]))];
-    const newSpellListJSON = JSON.stringify(newSpellList);
-    localStorage.setItem(`${constants.SPELL_LIST_METADATA_KEY}/${roomId}`, newSpellListJSON);
+    for (const [id, hash] of spellList) {
+        currentSpellMap.set(id, hash);
+    }
+    const newSpellList = Array.from(currentSpellMap.entries());
+    localStorage.setItem(`${constants.SPELL_LIST_METADATA_KEY}/${roomId}`, JSON.stringify(newSpellList));
     for (const [spellID, spell] of Object.entries(spells)) {
         localStorage.setItem(`${APP_KEY}/spells/${roomId}/${spellID}`, JSON.stringify(spell));
     }

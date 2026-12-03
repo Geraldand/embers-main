@@ -143,7 +143,44 @@ export function resolveSimpleValue<T>(value: BlueprintValue<T> | undefined, vari
     }
     return _value(resolvedValue);
 }
-
+function resolveVectorValue(value: BlueprintValue<Vector2> | undefined, label: string, variables: Variables): ErrorOr<Vector2 | undefined> {
+    if (value == undefined) return _value(undefined);
+    if (isUnresolvedBlueprint(value)) {
+        const res = parseExpression<Vector2>(value, variables);
+        if (isError(res)) return _error(res.error);
+        if (res.value && typeof res.value.x === "number" && typeof res.value.y === "number") {
+            return _value({ x: res.value.x, y: res.value.y });
+        }
+        return _value(undefined);
+    }
+    if (typeof value === "object" && typeof value.x === "number" && typeof value.y === "number") {
+        return _value({ x: value.x, y: value.y });
+    }
+    log_error(`Invalid blueprint: ${label} must be a 2D vector`);
+    return _error(`${label} must be a 2D vector`);
+}
+function resolveVectorArrayValue(value: BlueprintValue<Vector2[]> | undefined, label: string, variables: Variables): ErrorOr<Vector2[] | undefined> {
+    if (value == undefined) return _value(undefined);
+    let rawList: unknown = value;
+    if (isUnresolvedBlueprint(value)) {
+        const res = parseExpression<unknown>(value, variables);
+        if (isError(res)) return _error(res.error);
+        rawList = res.value;
+    }
+    if (!Array.isArray(rawList)) {
+        log_error(`Invalid blueprint: ${label} must be an array`);
+        return _error(`${label} must be an array`);
+    }
+    const points: Vector2[] = [];
+    for (const item of rawList) {
+        if (!item || typeof item !== "object") continue;
+        const candidate = (item as any).position ?? item;
+        if (typeof candidate.x === "number" && typeof candidate.y === "number") {
+            points.push({ x: candidate.x, y: candidate.y });
+        }
+    }
+    return _value(points);
+}
 function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], interactions: InteractionData, variables: Variables): ErrorOr<EffectBlueprint> {
     if (element.type === "spell") {
         log_error("Invalid blueprint: type spell is not supported");
@@ -195,7 +232,7 @@ function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], 
     }
     const forceVariant = maybeForceVariant.value;
 
-    const maybeAttachedTo = resolveSimpleValue<string>(element.attachedTo, "attachedTo", "number", variables);
+    const maybeAttachedTo = resolveSimpleValue<string>(element.attachedTo, "attachedTo", "string", variables);
     if (isError(maybeAttachedTo)) {
         return maybeAttachedTo;
     }
@@ -347,7 +384,8 @@ function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], 
         }
         else if (
             (ukEffectProperties as ConeBlueprint).source != undefined &&
-            (ukEffectProperties as ConeBlueprint).rotation != undefined &&
+            ((ukEffectProperties as ConeBlueprint).rotation != undefined ||
+                (ukEffectProperties as ConeBlueprint).destination != undefined) &&
             (ukEffectProperties as ConeBlueprint).size != undefined
         ) {
             const cbEffectProperties = ukEffectProperties as ConeBlueprint;
@@ -386,19 +424,40 @@ function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], 
             }
 
             let rotation: number = 0;
-            if (typeof cbEffectProperties.rotation === "number") {
-                rotation = cbEffectProperties.rotation;
-            }
-            else if (isUnresolvedBlueprint(cbEffectProperties.rotation)) {
-                const maybeSize = parseExpression<number>(cbEffectProperties.rotation, variables);
-                if (isError(maybeSize)) {
-                    return _error(maybeSize.error);
+            const maybeConeRand = resolveSimpleValue<boolean>(cbEffectProperties.randomRotation, "randomRotation", "boolean", variables);
+            if (isError(maybeConeRand)) return maybeConeRand;
+
+            if (maybeConeRand.value === true) {
+                rotation = Math.floor(Math.random() * 360);
+            } else if (cbEffectProperties.rotation != undefined) {
+                if (typeof cbEffectProperties.rotation === "number") {
+                    rotation = cbEffectProperties.rotation;
                 }
-                rotation = maybeSize.value!;
+                else if (isUnresolvedBlueprint(cbEffectProperties.rotation)) {
+                    const maybeRot = parseExpression<number>(cbEffectProperties.rotation, variables);
+                    if (isError(maybeRot)) {
+                        return _error(maybeRot.error);
+                    }
+                    rotation = maybeRot.value!;
+                }
+                else {
+                    log_error(`Invalid blueprint: effectProperties.rotation must be a number, not "${typeof cbEffectProperties.rotation}"`);
+                    return _error("rotation must be a number");
+                }
             }
-            else {
-                log_error(`Invalid blueprint: effectProperties.rotation must be a number, not "${typeof cbEffectProperties.rotation}"`);
-                return _error("rotation must be a number");
+            else if (cbEffectProperties.destination != undefined) {
+                let dest: Vector2 = { x: source.x + 1, y: source.y };
+                if (isUnresolvedBlueprint(cbEffectProperties.destination)) {
+                    const maybeDest = parseExpression<Vector2>(cbEffectProperties.destination, variables);
+                    if (isError(maybeDest)) {
+                        return _error(maybeDest.error);
+                    }
+                    dest = maybeDest.value!;
+                }
+                else if (typeof cbEffectProperties.destination.x === "number" && typeof cbEffectProperties.destination.y === "number") {
+                    dest = { x: cbEffectProperties.destination.x, y: cbEffectProperties.destination.y };
+                }
+                rotation = Math.atan2(dest.y - source.y, dest.x - source.x) * (180 / Math.PI);
             }
 
             effectProperties = {
@@ -430,8 +489,8 @@ function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], 
 
             let size: number = 0;
             if (typeof abEffectProperties.size === "number") {
-                // FIXME: What if this value is a variable/function? Should we not multiply it?
-                size = abEffectProperties.size * getSettingsValue(LOCAL_STORAGE_KEYS.GRID_SCALING_FACTOR);
+                const gridScale = getSettingsValue(LOCAL_STORAGE_KEYS.GRID_SCALING_FACTOR) || 1;
+                size = abEffectProperties.size * gridScale;
             }
             else if (isUnresolvedBlueprint(abEffectProperties.size)) {
                 const maybeSize = parseExpression<number>(abEffectProperties.size, variables);
@@ -446,7 +505,22 @@ function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], 
             }
 
             let rotation: number | undefined = undefined;
-            if (typeof abEffectProperties.rotation === "number" || abEffectProperties.rotation == undefined) {
+            const maybeRandomRot = resolveSimpleValue<boolean>(abEffectProperties.randomRotation, "randomRotation", "boolean", variables);
+            if (isError(maybeRandomRot)) return maybeRandomRot;
+
+            if (maybeRandomRot.value === true) {
+                rotation = Math.floor(Math.random() * 360);
+            } else if (abEffectProperties.aimFrom != undefined && abEffectProperties.aimTo != undefined) {
+                const fromRes = resolveVectorValue(abEffectProperties.aimFrom, "aimFrom", variables);
+                if (isError(fromRes)) return fromRes;
+                const toRes = resolveVectorValue(abEffectProperties.aimTo, "aimTo", variables);
+                if (isError(toRes)) return toRes;
+                if (fromRes.value && toRes.value) {
+                    rotation =
+                        Math.atan2(toRes.value.y - fromRes.value.y, toRes.value.x - fromRes.value.x) *
+                        (180 / Math.PI);
+                }
+            } else if (typeof abEffectProperties.rotation === "number" || abEffectProperties.rotation == undefined) {
                 rotation = abEffectProperties.rotation;
             }
             else if (isUnresolvedBlueprint(abEffectProperties.rotation)) {
@@ -518,6 +592,119 @@ function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], 
         const { value: volumeValue, error: volumeError } = resolveSimpleValue(element.volume, "volume", "number", variables);
         if (volumeError) return { error: volumeError };
         newInstruction.volume = volumeValue as number;
+    }
+    if (element.customAsset) {
+        newInstruction.customAsset = element.customAsset;
+    }
+    if (element.offsetX != undefined) {
+        const { value: oxVal, error: oxErr } = resolveSimpleValue<number>(element.offsetX, "offsetX", "number", variables);
+        if (oxErr) return { error: oxErr };
+        newInstruction.offsetX = oxVal;
+    }
+    if (element.offsetY != undefined) {
+        const { value: oyVal, error: oyErr } = resolveSimpleValue<number>(element.offsetY, "offsetY", "number", variables);
+        if (oyErr) return { error: oyErr };
+        newInstruction.offsetY = oyVal;
+    }
+    if (element.rotationOffset != undefined) {
+        const { value: rotVal, error: rotErr } = resolveSimpleValue<number>(element.rotationOffset, "rotationOffset", "number", variables);
+        if (rotErr) return { error: rotErr };
+        newInstruction.rotationOffset = rotVal;
+    }
+    if (element.flipX != undefined) {
+        const r = resolveSimpleValue<boolean>(element.flipX, "flipX", "boolean", variables);
+        if (isError(r)) return r;
+        newInstruction.flipX = r.value;
+    }
+    if (element.flipY != undefined) {
+        const r = resolveSimpleValue<boolean>(element.flipY, "flipY", "boolean", variables);
+        if (isError(r)) return r;
+        newInstruction.flipY = r.value;
+    }
+    if (element.scaleX != undefined) {
+        const r = resolveSimpleValue<number>(element.scaleX, "scaleX", "number", variables);
+        if (isError(r)) return r;
+        newInstruction.scaleX = r.value;
+    }
+    if (element.scaleY != undefined) {
+        const r = resolveSimpleValue<number>(element.scaleY, "scaleY", "number", variables);
+        if (isError(r)) return r;
+        newInstruction.scaleY = r.value;
+    }
+    if (element.color) {
+        newInstruction.color = element.color;
+    }
+    if (element.motion) {
+        newInstruction.motion = element.motion;
+    }
+    if (element.pattern) {
+        newInstruction.pattern = element.pattern;
+    }
+    if (element.pathSource != undefined) {
+        const r = resolveVectorValue(element.pathSource, "pathSource", variables);
+        if (isError(r)) return r;
+        newInstruction.pathSource = r.value;
+    }
+    if (element.pathDestination != undefined) {
+        const r = resolveVectorValue(element.pathDestination, "pathDestination", variables);
+        if (isError(r)) return r;
+        newInstruction.pathDestination = r.value;
+    }
+    if (element.tokenAction && element.tokenAction.type !== "none") {
+        const ta = element.tokenAction;
+        const cId = resolveSimpleValue<string>(ta.casterId, "casterId", "string", variables);
+        const tId = resolveSimpleValue<string>(ta.targetId, "targetId", "string", variables);
+        const cPos = resolveVectorValue(ta.casterPos, "casterPos", variables);
+        const tPos = resolveVectorValue(ta.targetPos, "targetPos", variables);
+        newInstruction.tokenAction = {
+            type: ta.type,
+            distance: ta.distance,
+            casterId: isError(cId) ? undefined : cId.value,
+            targetId: isError(tId) ? undefined : tId.value,
+            casterPos: isError(cPos) ? undefined : cPos.value,
+            targetPos: isError(tPos) ? undefined : tPos.value
+        };
+    }
+    if (element.axialOffsetX != undefined) {
+        const r = resolveSimpleValue<number>(element.axialOffsetX, "axialOffsetX", "number", variables);
+        if (isError(r)) return r;
+        newInstruction.axialOffsetX = r.value;
+    }
+    if (element.axialOffsetY != undefined) {
+        const r = resolveSimpleValue<number>(element.axialOffsetY, "axialOffsetY", "number", variables);
+        if (isError(r)) return r;
+        newInstruction.axialOffsetY = r.value;
+    }
+    if (element.pathRatio != undefined) {
+        const r = resolveSimpleValue<number>(element.pathRatio, "pathRatio", "number", variables);
+        if (isError(r)) return r;
+        newInstruction.pathRatio = r.value;
+    }
+    if (element.soundDelay != undefined) {
+        const r = resolveSimpleValue<number>(element.soundDelay, "soundDelay", "number", variables);
+        if (isError(r)) return r;
+        newInstruction.soundDelay = r.value;
+    }
+    if (element.soundPerInstance != undefined) {
+        const r = resolveSimpleValue<boolean>(element.soundPerInstance, "soundPerInstance", "boolean", variables);
+        if (isError(r)) return r;
+        newInstruction.soundPerInstance = r.value;
+    }
+    if (element.chainTargets != undefined) {
+        const r = resolveVectorArrayValue(element.chainTargets, "chainTargets", variables);
+        if (isError(r)) return r;
+        newInstruction.chainTargets = r.value;
+    }
+    if (Array.isArray(element.sounds) && element.sounds.length > 0) {
+        newInstruction.sounds = element.sounds
+            .filter(track => track && typeof track.url === "string" && track.url.trim() !== "")
+            .map(track => ({
+                id: track.id,
+                url: track.url.trim(),
+                delay: typeof track.delay === "number" ? Math.max(0, track.delay) : 0,
+                volume: typeof track.volume === "number" ? Math.max(0, Math.min(1, track.volume)) : 0.45,
+                perInstance: track.perInstance === true
+            }));
     }
     message.push(newInstruction);
     if (element.type === "action" && id) {

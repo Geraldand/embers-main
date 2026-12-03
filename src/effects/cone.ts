@@ -1,5 +1,6 @@
+// src/effects/cone.ts
 import { Layer, Metadata } from "@owlbear-rodeo/sdk";
-import { buildEffectImage, getEffect, registerEffect } from "./effects";
+import { EffectVisualOptions, buildEffectImage, getEffect, registerEffect } from "./effects";
 
 import { ConeProperties } from "../types/cone";
 import { log_error } from "../logging";
@@ -13,7 +14,8 @@ export async function cone(
     zIndex?: number,
     variant?: number,
     spellName?: string,
-    spellCaster?: string
+    spellCaster?: string,
+    visualOpts?: EffectVisualOptions
 ) {
     const effect = getEffect(coneInfo.name);
     if (effect == undefined) {
@@ -21,13 +23,11 @@ export async function cone(
         return;
     }
 
-    // We need to compute the distance and andle between the source and destination of the cone
-    // to choose an appropriate variant and to rotate and scale it properly.
     const distance = coneInfo.size;
     const rotation = coneInfo.rotation;
     const position = {
         x: coneInfo.source.x,
-        y: coneInfo.source.y,
+        y: coneInfo.source.y
     };
     let customAnchor = { x: 0.0, y: 0.5 };
     if (effect && effect.basename && effect.basename.includes("BMid")) {
@@ -50,13 +50,16 @@ export async function cone(
         layer,
         zIndex,
         spellName,
-        spellCaster
+        spellCaster,
+        visualOpts
     );
     if (result == undefined) {
         return;
     }
     const { image, effectDuration } = result;
 
-    // Add all items to the local scene and wait for them to be removed if they are temporary
-    await registerEffect([image.build()], effectDuration, spellCaster);
+    await registerEffect([image.build()], effectDuration, spellCaster, {
+        ...visualOpts,
+        dpi: coneInfo.dpi
+    });
 }

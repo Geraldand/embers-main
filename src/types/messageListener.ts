@@ -1,8 +1,14 @@
-import { Layer, Metadata } from "@owlbear-rodeo/sdk";
-
+import { Layer, Vector2 } from "@owlbear-rodeo/sdk";
+import {
+    CustomEffectAsset,
+    EffectColorConfig,
+    EffectMotionConfig,
+    EffectPatternConfig,
+    SoundTrackItem,
+    TokenImpactAction
+} from "./effects";
 import { AOEEffectMessage } from "./aoe";
 import { ConeMessage } from "./cone";
-import { PossibleTarget } from "./blueprint";
 import { ProjectileMessage } from "./projectile";
 
 export interface EffectInstruction {
@@ -18,18 +24,40 @@ export interface EffectInstruction {
     arguments?: unknown[];
     for?: "ALL" | "CASTER" | "GM";
     instructions?: EffectInstruction[];
-    
-    sound?: string; 
+    sound?: string;
     volume?: number;
     forceVariant?: number;
+    customAsset?: CustomEffectAsset;
+    offsetX?: number;
+    offsetY?: number;
+    rotationOffset?: number;
+    flipX?: boolean;
+    flipY?: boolean;
+    scaleX?: number;
+    scaleY?: number;
+    color?: EffectColorConfig;
+    motion?: EffectMotionConfig;
+    pattern?: EffectPatternConfig;
+    pathSource?: Vector2;
+    pathDestination?: Vector2;
+    tokenAction?: TokenImpactAction;
+    axialOffsetX?: number;
+    axialOffsetY?: number;
+    pathRatio?: number;
+    soundDelay?: number;
+    soundPerInstance?: boolean;
+    chainTargets?: Vector2[];
+    spawnOnAllTargets?: boolean;
+    sounds?: SoundTrackItem[];
 }
 
 export interface InteractionData {
-    count: number,
+    count: number;
     ids: string[];
-};
+}
 
 export interface MessageType {
+    castId?: string;
     instructions: EffectInstruction[];
     interactions?: InteractionData;
     spellData?: {

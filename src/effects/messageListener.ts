@@ -1,6 +1,7 @@
+// src/effects/messageListener.ts
 import { EffectInstruction, InteractionData, MessageType } from "../types/messageListener";
 import { LOCAL_STORAGE_KEYS, getSettingsValue } from "../components/Settings/settings";
-import OBR, { Image, InteractionManager, isImage } from "@owlbear-rodeo/sdk";
+import OBR, { Image, InteractionManager, Vector2, isImage } from "@owlbear-rodeo/sdk";
 import { log_error } from "../logging";
 
 import { AOEEffectMessage } from "../types/aoe";
@@ -8,11 +9,24 @@ import { APP_KEY } from "../config";
 import { ConeMessage } from "../types/cone";
 import { ProjectileMessage } from "../types/projectile";
 import { actions } from "./actions";
-import { getDistance, getEffect, getEffectURL, getVariantName, prefetchAssets } from "./effects";
+import {
+    EffectVisualOptions,
+    buildCustomAssetImage,
+    getDistance,
+    getEffect,
+    getEffectURL,
+    getRotation,
+    getVariantName,
+    nextVideoVariantSeq,
+    prefetchAssets,
+    registerEffect,
+    spellMetadataKey
+} from "./effects";
+
 import { projectile } from "./projectile";
 import { cone } from "./cone";
 import { aoe } from "./aoe";
-import { waitMs, prepareSpellSound } from "../utils";
+import { waitMs, prepareSpellSound, preloadSound } from "../utils";
 
 export const MESSAGE_CHANNEL = `${APP_KEY}/effects`;
 export const BLUEPRINTS_CHANNEL = `${APP_KEY}/blueprints`;
@@ -27,10 +41,48 @@ export interface Interaction {
     active: () => boolean;
 }
 
-const effectRegister = new Map<string, number>();
 
+const processedCastIds: string[] = [];
+const processedCastIdSet = new Set<string>();
+
+function markCastIdProcessed(castId?: string): boolean {
+    if (!castId) return true;
+    if (processedCastIdSet.has(castId)) return false;
+    processedCastIdSet.add(castId);
+    processedCastIds.push(castId);
+    if (processedCastIds.length > 80) {
+        const oldest = processedCastIds.shift();
+        if (oldest) processedCastIdSet.delete(oldest);
+    }
+    return true;
+}
+
+function collectAllSoundUrls(instructions: EffectInstruction[], out: Set<string>) {
+    for (const inst of instructions) {
+        if (!inst) continue;
+        if (inst.sound && inst.sound !== "none") {
+            out.add(inst.sound);
+        }
+        if (Array.isArray(inst.sounds)) {
+            for (const track of inst.sounds) {
+                if (track?.url && track.url !== "none") {
+                    out.add(track.url);
+                }
+            }
+        }
+        if (Array.isArray(inst.instructions) && inst.instructions.length > 0) {
+            collectAllSoundUrls(inst.instructions, out);
+        }
+    }
+}
 function resolveInstructionVideoUrls(instruction: EffectInstruction, dpi: number): string[] {
-    if (instruction.type !== "effect" || typeof instruction.id !== "string") {
+    if (instruction.type !== "effect") {
+        return [];
+    }
+    if (instruction.customAsset?.url) {
+        return [instruction.customAsset.url];
+    }
+    if (typeof instruction.id !== "string") {
         return [];
     }
     const effect = getEffect(instruction.id);
@@ -70,15 +122,27 @@ function resolveInstructionVideoUrls(instruction: EffectInstruction, dpi: number
     return urls;
 }
 
+function collectAllVideoUrls(instructions: EffectInstruction[], dpi: number, out: Set<string>) {
+    for (const inst of instructions) {
+        if (!inst) continue;
+        for (const url of resolveInstructionVideoUrls(inst, dpi)) {
+            out.add(url.split("#")[0]);
+        }
+        if (Array.isArray(inst.instructions) && inst.instructions.length > 0) {
+            collectAllVideoUrls(inst.instructions, dpi, out);
+        }
+    }
+}
+
 async function createItemInteractions({ ids, count }: InteractionData, localOnly: boolean): Promise<Interaction> {
     const originalItems = await OBR.scene.items.getItems(ids);
-    const localItems = originalItems.map(item => ({ ...item, id: `embers-copy-${item.id}`, visible: true })).filter(item => isImage(item));
+    const localItems = originalItems
+        .map(item => ({ ...item, id: `embers-copy-${item.id}`, visible: true }))
+        .filter(item => isImage(item));
     const localItemIDs = localItems.map(item => item.id);
     const originalItemIDs = originalItems.map(item => item.id);
 
-    const setupPromises = [
-        OBR.scene.local.addItems(localItems),
-    ];
+    const setupPromises = [OBR.scene.local.addItems(localItems)];
     if (!localOnly) {
         setupPromises.push(
             OBR.scene.items.updateItems(originalItems, items => {
@@ -91,11 +155,16 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
     await Promise.all(setupPromises);
 
     const [update, stop] = await OBR.interaction.startItemInteraction(localItems);
-    const ongoingUpdaters: { start: number, onUpdate: InteractionUpdateFunc, items: Image[], resolve: (items: Image[]) => void, resolved: boolean }[] = [];
+    const ongoingUpdaters: {
+        start: number;
+        onUpdate: InteractionUpdateFunc;
+        items: Image[];
+        resolve: (items: Image[]) => void;
+        resolved: boolean;
+    }[] = [];
 
     const updateDelay = 1000 / getSettingsValue(LOCAL_STORAGE_KEYS.ANIMATION_UPDATE_RATE);
 
-    // Register a callback every updateDelay milliseconds
     let latestItems: Image[] = [];
     let lastUpdateTime = 0;
 
@@ -106,7 +175,9 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
             latestItems = update(itemsToUpdate => {
                 for (const updater of ongoingUpdaters) {
                     const elapsed = now - updater.start;
-                    const updaterItemIDs = updater.items.map(item => item.id.startsWith("embers-copy-") ? item.id : `embers-copy-${item.id}`);
+                    const updaterItemIDs = updater.items.map(item =>
+                        item.id.startsWith("embers-copy-") ? item.id : `embers-copy-${item.id}`
+                    );
                     const keepGoing = updater.onUpdate(
                         itemsToUpdate.filter(itemToUpdate => updaterItemIDs.includes(itemToUpdate.id.toString())),
                         elapsed
@@ -133,7 +204,9 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
             if (!localOnly) {
                 OBR.scene.items.updateItems(originalItemIDs, items => {
                     for (const item of items) {
-                        const localItem = latestItems.find(latestItem => latestItem.id === `embers-copy-${item.id}`);
+                        const localItem = latestItems.find(
+                            latestItem => latestItem.id === `embers-copy-${item.id}`
+                        );
                         if (!localItem) continue;
                         item.visible = localItem.visible ?? true;
                         item.position = localItem.position;
@@ -152,7 +225,7 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
     const registerUpdates = async (items: Image[], onUpdate: InteractionUpdateFunc) => {
         return new Promise<Image[]>(resolve => {
             ongoingUpdaters.push({
-                start: (new Date()).getTime(),
+                start: new Date().getTime(),
                 items,
                 onUpdate,
                 resolve,
@@ -171,10 +244,7 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
     const onUserCalledStop = () => {};
 
     return {
-        manager: [
-            update,
-            onUserCalledStop
-        ],
+        manager: [update, onUserCalledStop],
         registerUpdates,
         trackedIDs: ids,
         getLastKnownState,
@@ -182,18 +252,810 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
     };
 }
 
-async function processInstruction(instruction: EffectInstruction, dpi: number, spellName?: string, spellCaster?: string, interaction?: Interaction) {
+// Compute combined screen-space and cast-axis offset in pixels
+function computeCombinedOffsetPx(instruction: EffectInstruction, dpi: number): Vector2 {
+    const unitPx = dpi || 150;
+    let dx = (instruction.offsetX ?? 0) * unitPx;
+    let dy = (instruction.offsetY ?? 0) * unitPx;
+
+    const axialForward = (instruction.axialOffsetX ?? 0) * unitPx;
+    const axialSide = (instruction.axialOffsetY ?? 0) * unitPx;
+
+    if (Math.abs(axialForward) > 0.001 || Math.abs(axialSide) > 0.001) {
+        const props = instruction.effectProperties as any;
+        const src: Vector2 | undefined = instruction.pathSource ?? props?.source;
+        const dst: Vector2 | undefined = instruction.pathDestination ?? props?.destination;
+        let angleRad = 0;
+        if (src && dst && (Math.abs(dst.x - src.x) > 0.01 || Math.abs(dst.y - src.y) > 0.01)) {
+            angleRad = Math.atan2(dst.y - src.y, dst.x - src.x);
+        } else if (typeof props?.rotation === "number") {
+            angleRad = (props.rotation * Math.PI) / 180;
+        }
+        const cosA = Math.cos(angleRad);
+        const sinA = Math.sin(angleRad);
+        dx += cosA * axialForward - sinA * axialSide;
+        dy += sinA * axialForward + cosA * axialSide;
+    }
+
+    return { x: dx, y: dy };
+}
+
+function buildVisualOptions(
+    instruction: EffectInstruction,
+    dpi: number,
+    dx: number,
+    dy: number,
+    deterministicId?: string
+): EffectVisualOptions {
+    const isExplicitDuration =
+        instruction.duration != undefined ||
+        (instruction.loops != undefined && instruction.loops > 1);
+
+    return {
+        flipX: instruction.flipX,
+        flipY: instruction.flipY,
+        scaleX: instruction.scaleX,
+        scaleY: instruction.scaleY,
+        rotationOffset: instruction.rotationOffset,
+        color: instruction.color,
+        motion: instruction.motion,
+        pathSource: instruction.pathSource
+            ? { x: instruction.pathSource.x + dx, y: instruction.pathSource.y + dy }
+            : undefined,
+        pathDestination: instruction.pathDestination
+            ? { x: instruction.pathDestination.x + dx, y: instruction.pathDestination.y + dy }
+            : undefined,
+        dpi,
+        isExplicitDuration,
+        deterministicId
+    };
+}
+
+function resolveEffectGeometryType(instruction: EffectInstruction): "CIRCLE" | "CONE" | "TARGET" | "WALL" {
+    if (instruction.customAsset) {
+        return instruction.customAsset.effectType;
+    }
+    if (typeof instruction.id === "string") {
+        const eff = getEffect(instruction.id);
+        if (eff) return eff.type;
+    }
+    return "CIRCLE";
+}
+
+function applyRandomInstanceScale(inst: EffectInstruction): EffectInstruction {
+    const minS = inst.pattern?.minScale;
+    const maxS = inst.pattern?.maxScale;
+    if (minS == undefined && maxS == undefined) return inst;
+    const lo = Math.max(0.1, minS ?? 1);
+    const hi = Math.max(lo, maxS ?? lo);
+    if (Math.abs(hi - lo) < 0.01 && Math.abs(lo - 1) < 0.01) return inst;
+    const factor = lo + Math.random() * (hi - lo);
+    return {
+        ...inst,
+        scaleX: (inst.scaleX ?? 1) * factor,
+        scaleY: (inst.scaleY ?? 1) * factor
+    };
+}
+
+// Expand pattern config into concrete staggered effect instances including multi-target chaining and waves
+function expandPatternInstances(
+    rawInstruction: EffectInstruction,
+    dpi: number
+): Array<{ instruction: EffectInstruction; extraDelay: number }> {
+    const unitPx = dpi || 150;
+    const effType = resolveEffectGeometryType(rawInstruction);
+
+    // Apply pathRatio interpolation for AOE or Cone positioned along the cast line
+    let instruction = rawInstruction;
+    if (
+        instruction.pathRatio != undefined &&
+        instruction.pathSource &&
+        instruction.pathDestination &&
+        instruction.effectProperties &&
+        (effType === "CIRCLE" || effType === "CONE")
+    ) {
+        const r = instruction.pathRatio;
+        const interpPos: Vector2 = {
+            x: instruction.pathSource.x + (instruction.pathDestination.x - instruction.pathSource.x) * r,
+            y: instruction.pathSource.y + (instruction.pathDestination.y - instruction.pathSource.y) * r
+        };
+        instruction = {
+            ...instruction,
+            effectProperties: {
+                ...(instruction.effectProperties as any),
+                source: interpPos
+            }
+        };
+    }
+
+    const pattern = instruction.pattern;
+    const mode = pattern?.mode ?? "single";
+    const scatterPx = Math.max(0, pattern?.scatterRadius ?? 0) * unitPx;
+    const waves = Math.max(1, Math.min(8, Math.round(pattern?.waves ?? 1)));
+    const waveDelayMs = Math.max(0, pattern?.waveDelayMs ?? 350);
+
+    const jitterPoint = (pt: Vector2): Vector2 => {
+        if (scatterPx <= 0) return pt;
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * scatterPx;
+        return { x: pt.x + Math.cos(a) * r, y: pt.y + Math.sin(a) * r };
+    };
+
+    const buildSingleWave = (): Array<{ instruction: EffectInstruction; extraDelay: number }> => {
+        if (!instruction.effectProperties) {
+            return [{ instruction, extraDelay: 0 }];
+        }
+
+        const props = instruction.effectProperties as any;
+
+        // Multi-target sequential bounce such as Chain Lightning: T0 -> T1 -> T2 -> T3
+        if (mode === "chain_bounce") {
+            const chain = instruction.chainTargets;
+            const staggerMs = Math.max(0, pattern?.staggerMs ?? 180);
+            const points: Vector2[] =
+                chain && chain.length >= 2
+                    ? chain
+                    : [
+                          instruction.pathSource ?? props.source ?? { x: 0, y: 0 },
+                          instruction.pathDestination ?? props.destination ?? { x: unitPx * 4, y: 0 }
+                      ];
+
+            const instances: Array<{ instruction: EffectInstruction; extraDelay: number }> = [];
+            for (let i = 0; i < points.length - 1; i++) {
+                const segStart = points[i];
+                const segEnd = jitterPoint(points[i + 1]);
+                const segAngle = Math.atan2(segEnd.y - segStart.y, segEnd.x - segStart.x) * (180 / Math.PI);
+
+                if (effType === "TARGET" || effType === "WALL") {
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: segStart, destination: segEnd },
+                            pathSource: segStart,
+                            pathDestination: segEnd
+                        })
+                    });
+                } else if (effType === "CONE") {
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: segStart, rotation: segAngle },
+                            pathSource: segStart,
+                            pathDestination: segEnd
+                        })
+                    });
+                } else {
+                    const fliesAlong =
+                        instruction.motion?.mode === "linear" ||
+                        instruction.motion?.mode === "arc" ||
+                        instruction.motion?.mode === "boomerang";
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: {
+                                ...props,
+                                source: fliesAlong ? segStart : segEnd,
+                                rotation: segAngle
+                            },
+                            pathSource: segStart,
+                            pathDestination: segEnd
+                        })
+                    });
+                }
+            }
+            return instances;
+        }
+
+        // Primary target forks simultaneously or staggered to all secondary targets: T1 -> T2, T1 -> T3, ...
+        if (mode === "target_fork") {
+            const chain = instruction.chainTargets;
+            const staggerMs = Math.max(0, pattern?.staggerMs ?? 60);
+            const instances: Array<{ instruction: EffectInstruction; extraDelay: number }> = [];
+
+            if (chain && chain.length >= 3) {
+                const hub = chain[1];
+                const branches = chain.slice(2);
+                for (let i = 0; i < branches.length; i++) {
+                    const branchEnd = jitterPoint(branches[i]);
+                    const branchAngle = Math.atan2(branchEnd.y - hub.y, branchEnd.x - hub.x) * (180 / Math.PI);
+                    if (effType === "TARGET" || effType === "WALL") {
+                        instances.push({
+                            extraDelay: staggerMs * i,
+                            instruction: applyRandomInstanceScale({
+                                ...instruction,
+                                effectProperties: { ...props, source: hub, destination: branchEnd },
+                                pathSource: hub,
+                                pathDestination: branchEnd
+                            })
+                        });
+                    } else if (effType === "CONE") {
+                        instances.push({
+                            extraDelay: staggerMs * i,
+                            instruction: applyRandomInstanceScale({
+                                ...instruction,
+                                effectProperties: { ...props, source: hub, rotation: branchAngle },
+                                pathSource: hub,
+                                pathDestination: branchEnd
+                            })
+                        });
+                    } else {
+                        const fliesAlong =
+                            instruction.motion?.mode === "linear" ||
+                            instruction.motion?.mode === "arc" ||
+                            instruction.motion?.mode === "boomerang";
+                        instances.push({
+                            extraDelay: staggerMs * i,
+                            instruction: applyRandomInstanceScale({
+                                ...instruction,
+                                effectProperties: {
+                                    ...props,
+                                    source: fliesAlong ? hub : branchEnd,
+                                    rotation: branchAngle
+                                },
+                                pathSource: hub,
+                                pathDestination: branchEnd
+                            })
+                        });
+                    }
+                }
+                return instances;
+            }
+            // Fallback when fewer than 3 targets exist: fire caster -> target
+            return [{ instruction: applyRandomInstanceScale(instruction), extraDelay: 0 }];
+        }
+
+        // Spawn on every selected target token when spawnOnAllTargets is enabled
+        if (mode === "single" && instruction.spawnOnAllTargets && instruction.chainTargets && instruction.chainTargets.length > 0) {
+            const targetsToHit =
+                instruction.chainTargets.length > 1
+                    ? instruction.chainTargets.slice(1)
+                    : instruction.chainTargets;
+            const staggerMs = Math.max(0, pattern?.staggerMs ?? 0);
+            const casterOrigin = instruction.chainTargets[0];
+            return targetsToHit.map((pt, idx) => {
+                const hitPt = jitterPoint(pt);
+                const angle = Math.atan2(hitPt.y - casterOrigin.y, hitPt.x - casterOrigin.x) * (180 / Math.PI);
+                return {
+                    extraDelay: staggerMs * idx,
+                    instruction: applyRandomInstanceScale({
+                        ...instruction,
+                        effectProperties:
+                            effType === "TARGET" || effType === "WALL"
+                                ? { ...props, source: casterOrigin, destination: hitPt }
+                                : { ...props, source: hitPt, rotation: props.rotation ?? angle },
+                        pathSource: casterOrigin,
+                        pathDestination: hitPt
+                    })
+                };
+            });
+        }
+
+        if (mode === "single") {
+            const nextProps =
+                scatterPx > 0
+                    ? effType === "TARGET" || effType === "WALL"
+                        ? { ...props, destination: jitterPoint(props.destination) }
+                        : { ...props, source: jitterPoint(props.source) }
+                    : props;
+            return [
+                {
+                    instruction: applyRandomInstanceScale({ ...instruction, effectProperties: nextProps }),
+                    extraDelay: 0
+                }
+            ];
+        }
+
+        if (mode === "radial_burst") {
+            const count = Math.max(1, Math.min(24, Math.round(pattern?.count ?? 6)));
+            const radiusPx = Math.max(0.25, pattern?.radius ?? 2) * unitPx;
+            const staggerMs = Math.max(0, pattern?.staggerMs ?? 0);
+            const startAngleDeg = pattern?.startAngleDeg ?? 0;
+            const spreadAngleDeg = Math.max(15, Math.min(360, pattern?.spreadAngleDeg ?? 360));
+            const dirSign = pattern?.clockwise === false ? -1 : 1;
+            const center: Vector2 = props.source ?? { x: 0, y: 0 };
+            const instances: Array<{ instruction: EffectInstruction; extraDelay: number }> = [];
+
+            for (let i = 0; i < count; i++) {
+                const frac =
+                    spreadAngleDeg >= 359
+                        ? i / count
+                        : count > 1
+                        ? i / (count - 1) - 0.5
+                        : 0;
+                const angleDeg = startAngleDeg + dirSign * frac * spreadAngleDeg;
+                const angleRad = (angleDeg * Math.PI) / 180;
+                const ringPt = jitterPoint({
+                    x: center.x + Math.cos(angleRad) * radiusPx,
+                    y: center.y + Math.sin(angleRad) * radiusPx
+                });
+
+                if (effType === "TARGET" || effType === "WALL") {
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: center, destination: ringPt },
+                            pathSource: center,
+                            pathDestination: ringPt
+                        })
+                    });
+                } else if (effType === "CONE") {
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: jitterPoint(center), rotation: angleDeg }
+                        })
+                    });
+                } else {
+                    const fliesOutward =
+                        instruction.motion?.mode === "linear" ||
+                        instruction.motion?.mode === "arc" ||
+                        instruction.motion?.mode === "boomerang";
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: {
+                                ...props,
+                                source: fliesOutward ? center : ringPt,
+                                rotation: angleDeg
+                            },
+                            pathSource: fliesOutward ? center : instruction.pathSource,
+                            pathDestination: fliesOutward ? ringPt : instruction.pathDestination
+                        })
+                    });
+                }
+            }
+            return instances;
+        }
+
+        if (mode === "rain_zone") {
+            const count = Math.max(1, Math.min(30, Math.round(pattern?.count ?? 6)));
+            const radiusPx = Math.max(0.5, pattern?.radius ?? 2.5) * unitPx;
+            const staggerMs = Math.max(0, pattern?.staggerMs ?? 150);
+            const center: Vector2 =
+                effType === "TARGET" || effType === "WALL"
+                    ? props.destination ?? props.source ?? { x: 0, y: 0 }
+                    : props.source ?? { x: 0, y: 0 };
+            const instances: Array<{ instruction: EffectInstruction; extraDelay: number }> = [];
+
+            for (let i = 0; i < count; i++) {
+                const a = Math.random() * Math.PI * 2;
+                const r = Math.sqrt(Math.random()) * radiusPx;
+                const dropPt: Vector2 = {
+                    x: center.x + Math.cos(a) * r,
+                    y: center.y + Math.sin(a) * r
+                };
+                const skyPt: Vector2 = {
+                    x: dropPt.x - unitPx * 1.1,
+                    y: dropPt.y - unitPx * 2.2
+                };
+
+                if (effType === "TARGET" || effType === "WALL") {
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: skyPt, destination: dropPt },
+                            pathSource: skyPt,
+                            pathDestination: dropPt
+                        })
+                    });
+                } else {
+                    const fallsFromSky =
+                        instruction.motion?.mode === "linear" || instruction.motion?.mode === "arc";
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: fallsFromSky ? skyPt : dropPt },
+                            pathSource: fallsFromSky ? skyPt : instruction.pathSource,
+                            pathDestination: fallsFromSky ? dropPt : instruction.pathDestination
+                        })
+                    });
+                }
+            }
+            return instances;
+        }
+
+        if (mode === "line_march") {
+            const count = Math.max(1, Math.min(20, Math.round(pattern?.count ?? 5)));
+            const staggerMs = Math.max(0, pattern?.staggerMs ?? 120);
+            const startPt: Vector2 = instruction.pathSource ?? props.source ?? { x: 0, y: 0 };
+            const endPt: Vector2 =
+                instruction.pathDestination ??
+                props.destination ?? {
+                    x: startPt.x + unitPx * 4,
+                    y: startPt.y
+                };
+            const lineAngleDeg = Math.atan2(endPt.y - startPt.y, endPt.x - startPt.x) * (180 / Math.PI);
+            const instances: Array<{ instruction: EffectInstruction; extraDelay: number }> = [];
+
+            for (let i = 0; i < count; i++) {
+                const t = count > 1 ? i / (count - 1) : 0.5;
+                const stepPt = jitterPoint({
+                    x: startPt.x + (endPt.x - startPt.x) * t,
+                    y: startPt.y + (endPt.y - startPt.y) * t
+                });
+
+                if (effType === "TARGET" || effType === "WALL") {
+                    const nextT = count > 1 ? Math.min(1, (i + 1) / (count - 1)) : 1;
+                    const nextPt: Vector2 = {
+                        x: startPt.x + (endPt.x - startPt.x) * nextT,
+                        y: startPt.y + (endPt.y - startPt.y) * nextT
+                    };
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: stepPt, destination: nextPt },
+                            pathSource: stepPt,
+                            pathDestination: nextPt
+                        })
+                    });
+                } else {
+                    instances.push({
+                        extraDelay: staggerMs * i,
+                        instruction: applyRandomInstanceScale({
+                            ...instruction,
+                            effectProperties: { ...props, source: stepPt, rotation: lineAngleDeg }
+                        })
+                    });
+                }
+            }
+            return instances;
+        }
+
+        return [{ instruction, extraDelay: 0 }];
+    };
+
+    const allWaveInstances: Array<{ instruction: EffectInstruction; extraDelay: number }> = [];
+    for (let w = 0; w < waves; w++) {
+        const waveOffset = w * waveDelayMs;
+        for (const item of buildSingleWave()) {
+            allWaveInstances.push({
+                instruction: item.instruction,
+                extraDelay: item.extraDelay + waveOffset
+            });
+        }
+    }
+    return allWaveInstances;
+}
+
+async function renderCustomAssetInstruction(
+    instruction: EffectInstruction,
+    dpi: number,
+    spellName?: string,
+    spellCaster?: string,
+    deterministicId?: string
+) {
+    const asset = instruction.customAsset;
+    if (!asset || !asset.url || !instruction.effectProperties) return;
+
+    const { x: dx, y: dy } = computeCombinedOffsetPx(instruction, dpi);
+    const rotExtra = instruction.rotationOffset ?? 0;
+    const visualOpts = buildVisualOptions(instruction, dpi, dx, dy, deterministicId);
+
+    if (asset.effectType === "TARGET" || asset.effectType === "WALL") {
+        const props = instruction.effectProperties as ProjectileMessage;
+        if (!props.source || !props.destination) return;
+
+        const src = { x: props.source.x + dx, y: props.source.y + dy };
+        const dst = { x: props.destination.x + dx, y: props.destination.y + dy };
+        const distance = getDistance(src, dst) / (dpi || 150);
+        const rotation = getRotation(src, dst) + rotExtra;
+        const copies = props.copies && props.copies > 0 ? props.copies : 1;
+
+        const images: Image[] = [];
+        let finalDuration = 0;
+        for (let i = 0; i < copies; i++) {
+            const built = buildCustomAssetImage(
+                asset,
+                distance,
+                src,
+                rotation,
+                props.disableHit,
+                props.attachedTo,
+                instruction.duration,
+                instruction.loops,
+                instruction.metadata,
+                instruction.layer,
+                instruction.zIndex,
+                spellName,
+                spellCaster,
+                visualOpts
+            );
+            finalDuration =
+                finalDuration === -1 || built.effectDuration === -1
+                    ? -1
+                    : Math.max(finalDuration, built.effectDuration);
+            const img = built.image.build();
+            if (props.sourceId || props.destinationId) {
+                img.metadata[spellMetadataKey] = {
+                    ...((img.metadata[spellMetadataKey] as Record<string, unknown>) ?? {}),
+                    sourceId: props.sourceId,
+                    destinationId: props.destinationId
+                };
+            }
+            images.push(img);
+        }
+        if (images.length > 0) {
+            await registerEffect(images, finalDuration, spellCaster, {
+                ...visualOpts,
+                pathSource: visualOpts.pathSource ?? src,
+                pathDestination: visualOpts.pathDestination ?? dst
+            });
+        }
+    } else if (asset.effectType === "CONE") {
+        const props = instruction.effectProperties as ConeMessage;
+        if (!props.source) return;
+        const src = { x: props.source.x + dx, y: props.source.y + dy };
+        const built = buildCustomAssetImage(
+            asset,
+            props.size > 0 ? props.size : 3,
+            src,
+            (props.rotation ?? 0) + rotExtra,
+            props.disableHit,
+            props.attachedTo,
+            instruction.duration,
+            instruction.loops,
+            instruction.metadata,
+            instruction.layer,
+            instruction.zIndex,
+            spellName,
+            spellCaster,
+            visualOpts
+        );
+        await registerEffect([built.image.build()], built.effectDuration, spellCaster, visualOpts);
+    } else {
+        const props = instruction.effectProperties as AOEEffectMessage;
+        if (!props.source) return;
+        const src = { x: props.source.x + dx, y: props.source.y + dy };
+        const built = buildCustomAssetImage(
+            asset,
+            props.size > 0 ? props.size : 2,
+            src,
+            (props.rotation ?? 0) + rotExtra,
+            props.disableHit,
+            props.attachedTo,
+            instruction.duration,
+            instruction.loops,
+            instruction.metadata,
+            instruction.layer || "ATTACHMENT",
+            instruction.zIndex ?? 100,
+            spellName,
+            spellCaster,
+            visualOpts
+        );
+        await registerEffect([built.image.build()], built.effectDuration, spellCaster, visualOpts);
+    }
+}
+
+async function renderSingleEffect(
+    instruction: EffectInstruction,
+    dpi: number,
+    spellName?: string,
+    spellCaster?: string,
+    deterministicId?: string
+) {
+    if (instruction.customAsset) {
+        await renderCustomAssetInstruction(instruction, dpi, spellName, spellCaster, deterministicId);
+        return;
+    }
+
+    if (typeof instruction.id !== "string") {
+        log_error(`Instruction id must be a string, not a "${typeof instruction.id}"`);
+        return;
+    }
+
+    const effect = getEffect(instruction.id);
+    if (effect == undefined) {
+        log_error(`Couldn't find effect "${instruction.id}"`);
+        return;
+    }
+
+    const variant = nextVideoVariantSeq();
+    const { x: dx, y: dy } = computeCombinedOffsetPx(instruction, dpi);
+    const rotExtra = instruction.rotationOffset ?? 0;
+    const visualOpts = buildVisualOptions(instruction, dpi, dx, dy, deterministicId);
+
+    if (instruction.duration != undefined && typeof instruction.duration !== "number") {
+        log_error("Effect duration must be a number");
+        return;
+    }
+    if (instruction.loops != undefined && typeof instruction.loops !== "number") {
+        log_error("Effect loops must be a number");
+        return;
+    }
+
+    if (effect.type === "TARGET" || effect.type === "WALL") {
+        const projectileMessage = instruction.effectProperties as ProjectileMessage;
+        if (projectileMessage.copies == undefined) {
+            projectileMessage.copies = 1;
+        }
+        if (typeof projectileMessage.copies !== "number" || projectileMessage.copies <= 0) {
+            log_error("The number of projectile copies must be a number >= 1");
+            return;
+        }
+        if (
+            typeof projectileMessage.destination !== "object" ||
+            typeof projectileMessage.destination.x !== "number" ||
+            typeof projectileMessage.destination.y !== "number"
+        ) {
+            log_error("The destination of a projectile must be a Vector2");
+            return;
+        }
+        if (
+            typeof projectileMessage.source !== "object" ||
+            typeof projectileMessage.source.x !== "number" ||
+            typeof projectileMessage.source.y !== "number"
+        ) {
+            log_error("The source of a projectile must be a Vector2");
+            return;
+        }
+
+        await projectile(
+            {
+                name: instruction.id,
+                dpi,
+                ...projectileMessage,
+                source: { x: projectileMessage.source.x + dx, y: projectileMessage.source.y + dy },
+                destination: { x: projectileMessage.destination.x + dx, y: projectileMessage.destination.y + dy }
+            },
+            instruction.duration,
+            instruction.loops,
+            instruction.metadata,
+            instruction.layer,
+            instruction.zIndex,
+            variant,
+            spellName,
+            spellCaster,
+            visualOpts
+        );
+    } else if (effect.type === "CONE") {
+        const coneMessage = instruction.effectProperties as ConeMessage;
+        if (typeof coneMessage.size !== "number" || typeof coneMessage.rotation !== "number") {
+            log_error("Cone size and rotation must be numbers");
+            return;
+        }
+        if (
+            typeof coneMessage.source !== "object" ||
+            typeof coneMessage.source.x !== "number" ||
+            typeof coneMessage.source.y !== "number"
+        ) {
+            log_error("Cone source must be a Vector2");
+            return;
+        }
+
+        await cone(
+            {
+                name: instruction.id,
+                dpi,
+                ...coneMessage,
+                source: { x: coneMessage.source.x + dx, y: coneMessage.source.y + dy },
+                rotation: coneMessage.rotation + rotExtra
+            },
+            instruction.duration,
+            instruction.loops,
+            instruction.metadata,
+            instruction.layer,
+            instruction.zIndex,
+            variant,
+            spellName,
+            spellCaster,
+            visualOpts
+        );
+    } else if (effect.type === "CIRCLE") {
+        const aoeEffectMessage = instruction.effectProperties as AOEEffectMessage;
+        if (typeof aoeEffectMessage.size !== "number") {
+            log_error("AOE size must be a number");
+            return;
+        }
+        if (aoeEffectMessage.rotation != undefined && typeof aoeEffectMessage.rotation !== "number") {
+            log_error("AOE rotation must be a number");
+            return;
+        }
+        if (
+            typeof aoeEffectMessage.source !== "object" ||
+            typeof aoeEffectMessage.source.x !== "number" ||
+            typeof aoeEffectMessage.source.y !== "number"
+        ) {
+            log_error("AOE source must be a Vector2");
+            return;
+        }
+
+        await aoe(
+            {
+                name: instruction.id,
+                dpi,
+                ...aoeEffectMessage,
+                source: { x: aoeEffectMessage.source.x + dx, y: aoeEffectMessage.source.y + dy },
+                rotation: (aoeEffectMessage.rotation ?? 0) + rotExtra
+            },
+            instruction.duration,
+            instruction.loops,
+            instruction.metadata,
+            instruction.layer,
+            instruction.zIndex,
+            variant,
+            instruction.forceVariant,
+            spellName,
+            spellCaster,
+            visualOpts
+        );
+    }
+}
+
+interface NormalizedSoundTrack {
+    url: string;
+    delay: number;
+    volume?: number;
+    perInstance: boolean;
+}
+
+function getNormalizedSoundTracks(instruction: EffectInstruction, instanceCount: number): NormalizedSoundTrack[] {
+    const tracks: NormalizedSoundTrack[] = [];
+    if (Array.isArray(instruction.sounds) && instruction.sounds.length > 0) {
+        for (const s of instruction.sounds) {
+            if (!s?.url || s.url === "none") continue;
+            tracks.push({
+                url: s.url,
+                delay: Math.max(0, s.delay ?? 0),
+                volume: s.volume,
+                perInstance: s.perInstance === true
+            });
+        }
+        return tracks;
+    }
+
+    if (instruction.sound && instruction.sound !== "none") {
+        const autoPerInstance =
+            instruction.soundPerInstance === true ||
+            (instruction.soundPerInstance !== false &&
+                instanceCount > 1 &&
+                (instruction.pattern?.staggerMs ?? 0) >= 120);
+        tracks.push({
+            url: instruction.sound,
+            delay: Math.max(0, instruction.soundDelay ?? 0),
+            volume: instruction.volume,
+            perInstance: autoPerInstance
+        });
+    }
+    return tracks;
+}
+
+async function processInstruction(
+    instruction: EffectInstruction,
+    dpi: number,
+    spellName?: string,
+    spellCaster?: string,
+    interaction?: Interaction,
+    castKey?: string
+) {
     const doMoreWork = async (instructions?: EffectInstruction[]) => {
-        if (instructions == undefined) return;
-        if (!Array.isArray(instructions)) return;
-        await Promise.allSettled(instructions.map(instruction => processInstruction(instruction, dpi)));
+        if (instructions == undefined || !Array.isArray(instructions)) return;
+        await Promise.allSettled(
+            instructions.map((child, childIdx) =>
+                processInstruction(
+                    child,
+                    dpi,
+                    spellName,
+                    spellCaster,
+                    interaction,
+                    castKey ? `${castKey}-c${childIdx}` : undefined
+                )
+            )
+        );
     };
 
     const [playerId, playerRole] = await Promise.all([OBR.player.getId(), OBR.player.getRole()]);
 
     if (instruction.delay) {
-        if (typeof instruction.delay !== "number") return;
-        if (instruction.delay < 0) return;
+        if (typeof instruction.delay !== "number" || instruction.delay < 0) return;
         await waitMs(instruction.delay);
     }
 
@@ -202,215 +1064,115 @@ async function processInstruction(instruction: EffectInstruction, dpi: number, s
         ((instruction.for === "GM" && playerRole !== "GM") ||
             (instruction.for === "CASTER" && spellCaster !== playerId));
 
-    // Wait for both video and audio assets to be ready before playing them together
+    const instances =
+        instruction.type === "effect" && !shouldSkipEffect
+            ? expandPatternInstances(instruction, dpi)
+            : [{ instruction, extraDelay: 0 }];
+
+    const soundTracks = !shouldSkipEffect ? getNormalizedSoundTracks(instruction, instances.length) : [];
+    const singleTracks = soundTracks.filter(t => !t.perInstance);
+    const perInstanceTracks = soundTracks.filter(t => t.perInstance);
+
     const videoUrls = !shouldSkipEffect ? resolveInstructionVideoUrls(instruction, dpi) : [];
-    const [playSound] = await Promise.all([
-        instruction.sound && !shouldSkipEffect
-            ? prepareSpellSound(instruction.sound, instruction.duration, 1.0, instruction.volume)
-            : Promise.resolve(null),
+    const [preparedSingles] = await Promise.all([
+        Promise.all(
+            singleTracks.map(async track => ({
+                delay: track.delay,
+                play: await prepareSpellSound(track.url, instruction.duration, 1.0, track.volume, {
+                    skipThrottle: true
+                })
+            }))
+        ),
         videoUrls.length > 0 ? prefetchAssets(videoUrls) : Promise.resolve([])
     ]);
 
-    if (playSound) {
-        playSound();
+    for (const item of preparedSingles) {
+        if (!item.play) continue;
+        if (item.delay > 0) {
+            window.setTimeout(() => item.play!(), item.delay);
+        } else {
+            item.play();
+        }
     }
 
-    if (instruction.id != undefined) {
-        if (typeof instruction.id !== "string") {
-            log_error(`Instruction id must be a string, not a "${typeof instruction.id}"`);
+    
+
+    if (instruction.type === "effect") {
+        if (shouldSkipEffect) return;
+
+        await Promise.allSettled(
+            instances.map(async ({ instruction: inst, extraDelay }, instIdx) => {
+                if (extraDelay > 0) {
+                    await waitMs(extraDelay);
+                }
+                for (const track of perInstanceTracks) {
+                    prepareSpellSound(track.url, inst.duration, 1.0, track.volume, {
+                        skipThrottle: true
+                    })
+                        .then(playFn => {
+                            if (!playFn) return;
+                            if (track.delay > 0) {
+                                window.setTimeout(() => playFn(), track.delay);
+                            } else {
+                                playFn();
+                            }
+                        })
+                        .catch(() => {});
+                }
+                const detId = castKey ? `embers-${castKey}-i${instIdx}` : undefined;
+                await renderSingleEffect(inst, dpi, spellName, spellCaster, detId);
+            })
+        );
+
+        await doMoreWork(instruction.instructions);
+        return;
+    }
+
+    if (instruction.type === "action" && instruction.id != undefined) {
+        if (instruction.id === "none") return;
+        const localOnly =
+            (instruction.for === "GM" && playerRole !== "GM") ||
+            (instruction.for === "CASTER" && spellCaster !== playerId);
+        const actionObject = actions[instruction.id];
+        const action = actionObject?.action;
+        if (action == undefined) {
+            log_error(`Invalid blueprint: undefined action "${instruction.id}"`);
             return;
         }
-        if (instruction.type === "effect") {
-            if (shouldSkipEffect) {
-                return;
-            }
-            const effect = getEffect(instruction.id);
-            if (effect == undefined) {
-                log_error(`Couldn't find effect "${instruction.id}"`);
-                return;
-            }
-            const variant = effectRegister.get(instruction.id) ?? 1;
-            if (instruction.duration != undefined && typeof instruction.duration !== "number") {
-                log_error("Effect duration must be a number");
-                return;
-            }
-            if (instruction.loops != undefined && typeof instruction.loops !== "number") {
-                log_error("Effect loops must be a number");
-                return;
-            }
-            if (effect.type === "TARGET" || effect.type === "WALL") {
-                const projectileMessage = instruction.effectProperties as ProjectileMessage;
-                if (projectileMessage.copies == undefined) {
-                    projectileMessage.copies = 1;
-                }
-                if (typeof projectileMessage.copies !== "number" || projectileMessage.copies <= 0) {
-                    log_error("The number of projectile copies must be an number and be >=0, not", projectileMessage.copies);
-                    return;
-                }
-                if (
-                    typeof projectileMessage.destination !== "object" ||
-                    typeof projectileMessage.destination.x !== "number" ||
-                    typeof projectileMessage.destination.y !== "number"
-                ) {
-                    log_error("The destination of a projectile must be a Vector2, not", projectileMessage.destination);
-                    return;
-                }
-                if (
-                    typeof projectileMessage.source !== "object" ||
-                    typeof projectileMessage.source.x !== "number" ||
-                    typeof projectileMessage.source.y !== "number"
-                ) {
-                    log_error("The source of a projectile must be a Vector2, not", projectileMessage.source);
-                    return;
-                }
-
-                effectRegister.set(instruction.id!, (effectRegister.get(instruction.id!) ?? 0) + 1);
-                await projectile(
-                    {
-                        name: instruction.id,
-                        dpi,
-                        ...projectileMessage
-                    },
-                    instruction.duration,
-                    instruction.loops,
-                    instruction.metadata,
-                    instruction.layer,
-                    instruction.zIndex,
-                    variant,
-                    spellName,
-                    spellCaster
-                );
-                effectRegister.set(instruction.id!, (effectRegister.get(instruction.id!) ?? 1) - 1);
-                await doMoreWork(instruction.instructions);
-            }
-            else if (effect.type === "CONE") {
-                const coneMessage = instruction.effectProperties as ConeMessage;
-                if (
-                    typeof coneMessage.size !== "number"
-                ) {
-                    log_error("The size of a cone must be a number, not", coneMessage.size);
-                    return;
-                }
-                if (
-                    typeof coneMessage.rotation !== "number"
-                ) {
-                    log_error("The rotation of a cone must be a number, not", coneMessage.rotation);
-                    return;
-                }
-                if (
-                    typeof coneMessage.source !== "object" ||
-                    typeof coneMessage.source.x !== "number" ||
-                    typeof coneMessage.source.y !== "number"
-                ) {
-                    log_error("The source of a cone must be a number, not", coneMessage.source);
-                    return;
-                }
-
-                effectRegister.set(instruction.id!, (effectRegister.get(instruction.id!) ?? 0) + 1);
-                await cone(
-                    {
-                        name: instruction.id,
-                        dpi,
-                        ...coneMessage
-                    },
-                    instruction.duration,
-                    instruction.loops,
-                    instruction.metadata,
-                    instruction.layer,
-                    instruction.zIndex,
-                    variant,
-                    spellName,
-                    spellCaster
-                );
-                effectRegister.set(instruction.id!, (effectRegister.get(instruction.id!) ?? 1) - 1);
-                await doMoreWork(instruction.instructions);
-            }
-            else if (effect.type === "CIRCLE") {
-                const aoeEffectMessage = instruction.effectProperties as AOEEffectMessage;
-                if (typeof aoeEffectMessage.size !== "number") {
-                    log_error(`The size of an AOE effect must be a number, not a ${typeof aoeEffectMessage.size}`);
-                    return;
-                }
-                if (aoeEffectMessage.rotation != undefined && typeof aoeEffectMessage.rotation !== "number") {
-                    log_error(`The rotation of an AOE effect must be a number, not a ${typeof aoeEffectMessage.rotation}`);
-                    return;
-                }
-                if (
-                    typeof aoeEffectMessage.source !== "object" ||
-                    typeof aoeEffectMessage.source.x !== "number" ||
-                    typeof aoeEffectMessage.source.y !== "number"
-                ) {
-                    log_error("The source of an AOE effect must be a Vector2, not", aoeEffectMessage.source);
-                    return;
-                }
-
-                effectRegister.set(instruction.id!, (effectRegister.get(instruction.id!) ?? 0) + 1);
-                await aoe(
-                    {
-                        name: instruction.id,
-                        dpi,
-                        ...aoeEffectMessage
-                    },
-                    instruction.duration,
-                    instruction.loops,
-                    instruction.metadata,
-                    instruction.layer,
-                    instruction.zIndex,
-                    variant,
-                    instruction.forceVariant,
-                    spellName,
-                    spellCaster
-                );
-                effectRegister.set(instruction.id!, (effectRegister.get(instruction.id!) ?? 1) - 1);
-                await doMoreWork(instruction.instructions);
-            }
-        }
-        else if (instruction.type === "action") {
-            if (instruction.id === "none") {
-                return;
-            }
-            const localOnly = (instruction.for === "GM" && playerRole !== "GM") || (instruction.for === "CASTER" && spellCaster !== playerId);
-            const actionObject = actions[instruction.id];
-            const action = actionObject?.action;
-            if (action == undefined) {
-                log_error(`Invalid blueprint: undefined action "${instruction.id}"`);
-                return;
-            }
-            await action(interaction, localOnly, ...(instruction.arguments ?? []));
-        }
-        else {
-            log_error(`Invalid instruction type "${instruction.type}"`);
-            return;
-        }
+        await action(interaction, localOnly, ...(instruction.arguments ?? []));
     }
 }
 
 export function setupMessageListener() {
-    // Cache player ID, grid DPI, and party list to avoid network requests during spell casting
     let cachedPlayerId: string | undefined;
     let cachedDpi: number | undefined;
     let cachedParty: any[] = [];
 
-    OBR.player.getId().then(id => cachedPlayerId = id);
-    OBR.scene.grid.getDpi().then(dpi => cachedDpi = dpi);
-    OBR.party.getPlayers().then(players => cachedParty = players);
+    OBR.player.getId().then(id => (cachedPlayerId = id));
+    OBR.scene.grid.getDpi().then(dpi => (cachedDpi = dpi));
+    OBR.party.getPlayers().then(players => (cachedParty = players));
 
-    const unsubGrid = OBR.scene.grid.onChange(grid => cachedDpi = grid.dpi);
-    const unsubParty = OBR.party.onChange(players => cachedParty = players);
+    const unsubGrid = OBR.scene.grid.onChange(grid => (cachedDpi = grid.dpi));
+    const unsubParty = OBR.party.onChange(players => (cachedParty = players));
 
     const unsubMessage = OBR.broadcast.onMessage(MESSAGE_CHANNEL, async message => {
         const messageData = message.data as MessageType;
         if (!Array.isArray(messageData.instructions)) {
             log_error("Malformatted message: message.instructions is not an array");
+            return;
+        }
+
+        // Prevent duplicate processing when multiple listeners or retries emit the same cast
+        if (!markCastIdProcessed(messageData.castId)) {
+            return;
         }
 
         let spellName = messageData.spellData ? messageData.spellData.name : undefined;
         let spellCaster = messageData.spellData ? messageData.spellData.caster : undefined;
 
-        const playerId = cachedPlayerId ?? await OBR.player.getId();
-        const dpi = cachedDpi ?? await OBR.scene.grid.getDpi();
+        const playerId = cachedPlayerId ?? (await OBR.player.getId());
+        const dpi = cachedDpi ?? (await OBR.scene.grid.getDpi());
 
-        // Capture the caster ID from cached party data
         if (!spellCaster) {
             const myConnectionId = await OBR.player.getConnectionId();
             if (message.connectionId === myConnectionId) {
@@ -421,22 +1183,44 @@ export function setupMessageListener() {
             }
         }
 
-        // Ensure spell name is set for the active effects list
         if (!spellName && messageData.instructions && messageData.instructions.length > 0) {
             spellName = messageData.instructions[0].id;
         }
 
         try {
-            const interactions = messageData.interactions;
-            const interaction = await ((interactions === undefined || interactions.ids.length === 0) ?
-                (new Promise<undefined>(resolve => resolve(undefined))) :
-                createItemInteractions(interactions, spellCaster != undefined && playerId !== spellCaster));
+            // Preload all video and sound assets across delayed and chained layers at t = 0
+            const allVideoUrls = new Set<string>();
+            const allSoundUrls = new Set<string>();
+            collectAllVideoUrls(messageData.instructions, dpi, allVideoUrls);
+            collectAllSoundUrls(messageData.instructions, allSoundUrls);
 
-            await Promise.allSettled(messageData.instructions.map(async instruction => {
-                await processInstruction(instruction, dpi, spellName, spellCaster, interaction);
-            }));
-        }
-        catch (error) {
+            await Promise.all([
+                allVideoUrls.size > 0 ? prefetchAssets(Array.from(allVideoUrls)) : Promise.resolve([]),
+                ...Array.from(allSoundUrls).map(s => preloadSound(s, false).catch(() => ""))
+            ]);
+
+            const interactions = messageData.interactions;
+            const interaction = await (interactions === undefined || interactions.ids.length === 0
+                ? Promise.resolve(undefined)
+                : createItemInteractions(
+                      interactions,
+                      spellCaster != undefined && playerId !== spellCaster
+                  ));
+
+            const baseCastKey = messageData.castId;
+            await Promise.allSettled(
+                messageData.instructions.map(async (instruction, idx) => {
+                    await processInstruction(
+                        instruction,
+                        dpi,
+                        spellName,
+                        spellCaster,
+                        interaction,
+                        baseCastKey ? `${baseCastKey}-r${idx}` : undefined
+                    );
+                })
+            );
+        } catch (error) {
             log_error(error);
         }
     });

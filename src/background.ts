@@ -4,6 +4,7 @@ import { setupDefaultCasterMenuOption, setupEffectsTool } from "./effectsTool";
 import { sendSpellsUpdate, setupGMLocalSpells, setupPlayerLocalSpells } from "./effects/localSpells";
 import { constants } from "./constants";
 import { setupMessageListener } from "./effects/messageListener";
+import { setupTheaterBridge } from "./effects/theaterBridge";
 import spellsRecord from "./assets/spells_record.json";
 import { APP_KEY, ASSET_LOCATION } from "./config";
 import { getEffect, prefetchAssets } from "./effects/effects";
@@ -54,7 +55,6 @@ function collectBlueprintAssets(
     for (const bp of blueprints) {
         if (!bp) continue;
 
-        // Evaluate parameter conditions to skip unused weapon or sound branches
         if (bp.disabled !== undefined) {
             const disabledStr = JSON.stringify(bp.disabled);
             if (!disabledStr.includes("target")) {
@@ -71,8 +71,16 @@ function collectBlueprintAssets(
                 soundUrls.add(soundRes.value);
             }
         }
-
-        if (bp.id !== undefined) {
+        if (Array.isArray(bp.sounds)) {
+            for (const track of bp.sounds) {
+                if (track && typeof track.url === "string" && track.url.trim() && track.url !== "none") {
+                    soundUrls.add(track.url.trim());
+                }
+            }
+        }
+        if (bp.customAsset?.url && typeof bp.customAsset.url === "string") {
+            videoUrls.add(bp.customAsset.url);
+        } else if (bp.id !== undefined) {
             const idRes = resolveSimpleValue<string>(bp.id, "ID", "string", variables);
             if (!idRes.error && idRes.value && idRes.value !== "none") {
                 const effect = getEffect(idRes.value);
@@ -151,7 +159,10 @@ async function preloadSpellTasks(tasks: SpellPreloadTask[], isGM: boolean, custo
 
         preloadedTaskKeys.add(taskKey);
         if (spell.thumbnail) {
-            videoUrls.add(`${ASSET_LOCATION}/${spell.thumbnail}`);
+            const thumbUrl = /^https?:\/\//i.test(spell.thumbnail)
+                ? spell.thumbnail
+                : `${ASSET_LOCATION}/${spell.thumbnail}`;
+            videoUrls.add(thumbUrl);
         }
 
         const variables = buildSpellVariables(spell, task.spellId, task.params);
@@ -159,12 +170,10 @@ async function preloadSpellTasks(tasks: SpellPreloadTask[], isGM: boolean, custo
         collectBlueprintAssets(spell.onDestroyBlueprints, variables, videoUrls, soundUrls);
     }
 
-    // Preload small audio assets first so sound effects are ready immediately
     await Promise.all(
         Array.from(soundUrls).map(sound => preloadSound(sound, true).catch(() => {}))
     );
 
-    // Preload video assets in a rate-limited background queue
     if (videoUrls.size > 0) {
         prefetchAssets(Array.from(videoUrls), true).catch(() => {});
     }
@@ -183,10 +192,9 @@ async function targetedPreloadAssets() {
         const customSpells = (roomMeta["embers-custom/spells"] || {}) as Record<string, any>;
         const tasks: SpellPreloadTask[] = [];
 
-        // Scan custom spell list
         const customList = safeJsonParse<any>(
             localStorage.getItem(`${constants.SPELL_LIST_METADATA_KEY}/${OBR.room.id}`) ||
-            localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
+                localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
             []
         );
         if (Array.isArray(customList)) {
@@ -198,7 +206,6 @@ async function targetedPreloadAssets() {
             });
         }
 
-        // Scan user spellbook groups with their bound parameters
         const spellbookGroups = safeJsonParse<Record<string, any[]>>(
             localStorage.getItem(`${APP_KEY}/spellbook/${OBR.room.id}`),
             {}
@@ -215,9 +222,7 @@ async function targetedPreloadAssets() {
             }
         }
 
-        // Scan tokens currently on the scene with their bound parameters
         collectTasksFromItems(items, tasks);
-
         await preloadSpellTasks(tasks, isGM, customSpells);
     } catch (e) {
         console.warn("[Embers Background] Targeted preload failed:", e);
@@ -225,20 +230,19 @@ async function targetedPreloadAssets() {
 }
 
 function loadSpellListFromLocalStorage() {
-    // Update scene metadata
-    const spellListJSON = localStorage.getItem(constants.SPELL_LIST_METADATA_KEY);
-    if (spellListJSON == undefined) {
-        return;
+    const spellList = safeJsonParse<string[]>(
+        localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
+        []
+    );
+    if (spellList.length > 0) {
+        OBR.scene.setMetadata({ [constants.SPELL_LIST_METADATA_KEY]: spellList });
     }
-    const spellList = JSON.parse(spellListJSON);
-    OBR.scene.setMetadata({[constants.SPELL_LIST_METADATA_KEY]: spellList});
 }
 
 function setupLocalSpells(role: "GM" | "PLAYER") {
     if (role === "PLAYER") {
         return setupPlayerLocalSpells();
-    }
-    else if (role === "GM") {
+    } else if (role === "GM") {
         return setupGMLocalSpells();
     }
     return null;
@@ -253,19 +257,17 @@ function setupScene() {
         name: data.name,
         parameters: data.parameters || []
     }));
-    
+
     OBR.scene.getMetadata().then(meta => {
         if (JSON.stringify(meta["com.battle-system.smoke/spell-index"]) !== JSON.stringify(embersIndex)) {
             OBR.scene.setMetadata({ "com.battle-system.smoke/spell-index": embersIndex });
         }
     });
 
-    // 👇 1. 啟動精準預載 (只載入法術書與地圖 Token 的素材) 👇
     targetedPreloadAssets();
 
-    // Automatically preload bound assets when new tokens are added to the scene
     let preloadTimeoutId: number;
-    const unsubscribeItems = OBR.scene.items.onChange((items) => {
+    const unsubscribeItems = OBR.scene.items.onChange(items => {
         clearTimeout(preloadTimeoutId);
         preloadTimeoutId = window.setTimeout(async () => {
             const role = await OBR.player.getRole();
@@ -275,15 +277,31 @@ function setupScene() {
         }, 500);
     });
 
+    let disposed = false;
+    let roleInitialized = false;
     let interval: number | null = null;
-    let lastRole: string, lastId: string;
+    let lastRole: "GM" | "PLAYER" | null = null;
+    let lastId: string | null = null;
     let unsubscribeTool: (() => void) | null = null;
     let unsubscribeLocalSpells: (() => void) | null = null;
 
-    Promise.all([
-        OBR.player.getRole(),
-        OBR.player.getId(),
-    ]).then(([role, id]) => {
+    const mountRoleHandlers = (role: "GM" | "PLAYER", id: string) => {
+        if (disposed) return;
+        if (unsubscribeTool) {
+            unsubscribeTool();
+            unsubscribeTool = null;
+        }
+        if (unsubscribeLocalSpells) {
+            unsubscribeLocalSpells();
+            unsubscribeLocalSpells = null;
+        }
+        if (interval !== null) {
+            clearInterval(interval);
+            interval = null;
+        }
+
+        lastRole = role;
+        lastId = id;
         unsubscribeTool = setupEffectsTool(role, id) ?? null;
         unsubscribeLocalSpells = setupLocalSpells(role);
 
@@ -292,95 +310,108 @@ function setupScene() {
                 sendSpellsUpdate("all");
             }, 30000);
         }
+    };
 
-        lastRole = role;
-        lastId = id;
+    Promise.all([OBR.player.getRole(), OBR.player.getId()]).then(([role, id]) => {
+        if (disposed) return;
+        roleInitialized = true;
+        mountRoleHandlers(role, id);
     });
 
     const unsubscribePlayer = OBR.player.onChange(player => {
+        if (!roleInitialized) return;
         if (player.role === lastRole && player.id === lastId) return;
-
-        if (unsubscribeTool) unsubscribeTool();
-        if (unsubscribeLocalSpells) unsubscribeLocalSpells();
-        if (interval !== null) clearInterval(interval);
-
-        unsubscribeTool = setupEffectsTool(player.role, player.id) ?? null;
-        unsubscribeLocalSpells = setupLocalSpells(player.role);
-        interval = window.setInterval(() => {
-            sendSpellsUpdate("all");
-        }, 30000);
+        mountRoleHandlers(player.role, player.id);
     });
 
     return () => {
+        disposed = true;
+        clearTimeout(preloadTimeoutId);
         if (interval !== null) clearInterval(interval);
         unsubscribePlayer();
         unsubscribeTool?.();
-        unsubscribeItems(); // 🌟 新增：卸載時清除 Token 監聽器
-        
-        // 依照你原本的程式碼，如果有這行則保留
-        // unsubSpellsRequest();
+        unsubscribeLocalSpells?.();
+        unsubscribeItems();
     };
 }
 
 let unsubscribeMessageListener: (() => void) | null = null;
+let unsubscribeStorySync: (() => void) | null = null;
+let unsubscribeReadyChange: (() => void) | null = null;
+let activeSceneTeardown: (() => void) | null = null;
+
+function mountSceneSafely() {
+    if (activeSceneTeardown) {
+        activeSceneTeardown();
+        activeSceneTeardown = null;
+    }
+    activeSceneTeardown = setupScene();
+}
 
 function setup() {
     if (window.interactionRecord) {
         window.interactionRecord.clear();
-    }
-    else {
+    } else {
         window.interactionRecord = new Map();
     }
 
     if (unsubscribeMessageListener) {
         unsubscribeMessageListener();
     }
-    unsubscribeMessageListener = setupMessageListener() as unknown as (() => void);
+    unsubscribeMessageListener = setupMessageListener() as unknown as () => void;
+    setupTheaterBridge();
 
-    let unsubscribe: (() => void) | null = null;
-    OBR.broadcast.onMessage("eu.armindo.embers/story-sync", async (msg) => {
+    if (unsubscribeStorySync) {
+        unsubscribeStorySync();
+    }
+    unsubscribeStorySync = OBR.broadcast.onMessage("eu.armindo.embers/story-sync", async msg => {
         let payload = msg.data as any;
-        
-        // Decompress data if it is a compressed string
+
         if (typeof payload === "string") {
             try {
                 payload = JSON.parse(LZString.decompressFromUTF16(payload));
             } catch (e) {
                 console.warn("Failed to decompress broadcast message", e);
+                return;
             }
         }
 
-        if (payload.type === "FORCE_OPEN_LEGACY") {
-            const role = await OBR.player.getRole();
-            const myId = await OBR.player.getId();
-            
-            // Check player targeting and exclude DM
+        if (payload?.type === "FORCE_OPEN_LEGACY") {
+            const [role, myId] = await Promise.all([OBR.player.getRole(), OBR.player.getId()]);
             if (role === "GM") return;
-            
+
             const targets = payload.targets || ["ALL"];
             if (targets.includes("ALL") || targets.includes(myId)) {
-                localStorage.setItem(`eu.armindo.embers/current-broadcast-legacy`, JSON.stringify(payload.legacy));
+                localStorage.setItem(
+                    "eu.armindo.embers/current-broadcast-legacy",
+                    JSON.stringify(payload.legacy)
+                );
                 OBR.modal.open({
                     id: "eu.armindo.embers/legacy-reader",
-                    url: `/?view=legacy-reader`,
+                    url: "/?view=legacy-reader",
                     width: 500,
-                    height: 650,
+                    height: 650
                 });
             }
         }
     });
-    OBR.scene.isReady().then(ready => {
+
+    if (unsubscribeReadyChange) {
+        unsubscribeReadyChange();
+    }
+    unsubscribeReadyChange = OBR.scene.onReadyChange(ready => {
+        if (activeSceneTeardown) {
+            activeSceneTeardown();
+            activeSceneTeardown = null;
+        }
         if (ready) {
-            unsubscribe = setupScene();
+            mountSceneSafely();
         }
     });
-    OBR.scene.onReadyChange(ready => {
-        if (unsubscribe) {
-            unsubscribe();
-            unsubscribe = null;
-        }
-        if (ready) {
-            unsubscribe = setupScene();
+
+    OBR.scene.isReady().then(ready => {
+        if (ready && !activeSceneTeardown) {
+            mountSceneSafely();
         }
     });
 }

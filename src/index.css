@@ -47,3 +47,90 @@ body, #root {
 .editor-scrollbar::-webkit-scrollbar-thumb:hover {
     background: rgba(156, 129, 216, 0.9);
 }
+/* Map pin reveal pulse and pop animation */
+@keyframes pinRevealPop {
+    0% {
+        transform: translate(-50%, -50%) scale(0.35);
+        opacity: 0;
+    }
+    65% {
+        transform: translate(-50%, -50%) scale(1.22);
+        opacity: 1;
+    }
+    100% {
+        transform: translate(-50%, -50%) scale(1);
+        opacity: 1;
+    }
+}
+
+@keyframes pinRippleGlow {
+    0% {
+        transform: scale(0.85);
+        opacity: 0.9;
+    }
+    100% {
+        transform: scale(2.4);
+        opacity: 0;
+    }
+}
+
+.loot-pin-reveal-pop {
+    animation: pinRevealPop 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.loot-pin-ripple {
+    animation: pinRippleGlow 1.7s ease-out infinite;
+}
+/* Shopkeeper speech bubble pop-in animation */
+@keyframes shopkeeperBubblePop {
+    0% {
+        transform: translateY(6px) scale(0.92);
+        opacity: 0;
+    }
+    70% {
+        transform: translateY(-1px) scale(1.02);
+        opacity: 1;
+    }
+    100% {
+        transform: translateY(0) scale(1);
+        opacity: 1;
+    }
+}
+
+.shopkeeper-bubble-pop {
+    animation: shopkeeperBubblePop 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+/* Thin horizontal scrollbar for loot location pin bar */
+.thin-x-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(156, 129, 216, 0.5) rgba(0, 0, 0, 0.18);
+}
+
+.thin-x-scrollbar::-webkit-scrollbar {
+    height: 4px;
+}
+
+.thin-x-scrollbar::-webkit-scrollbar-track {
+    background: rgba(0, 0, 0, 0.18);
+    border-radius: 9999px;
+}
+
+.thin-x-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(156, 129, 216, 0.5);
+    border-radius: 9999px;
+}
+
+.thin-x-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(156, 129, 216, 0.9);
+}
+/* Hide native browser spin buttons on number inputs */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
