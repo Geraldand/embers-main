@@ -2,9 +2,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import {
+    FaArrowDownAZ,
+    FaArrowDownWideShort,
     FaArrowLeft,
+    FaArrowUpShortWide,
     FaCaretDown,
     FaCaretUp,
+    FaCheck,
     FaCirclePlus,
     FaCopy,
     FaDownload,
@@ -30,7 +34,6 @@ import {
     setMasterSoundVolume
 } from "../utils";
 import { resolveSpellThumbnailUrl } from "../effects/workshopEngine";
-import { VisualSpellOption, VisualSpellPicker } from "./WorkshopUI";
 import { getAllSpellNames, getSpell, spellIDs } from "../effects/spells";
 import { setSelectedSpell, toolID } from "../effectsTool";
 import { Spell, SpellInstance } from "../types/spells";
@@ -39,7 +42,11 @@ import { StorySelect, StorySelectOption } from "./StoryManager/StoryDropdown";
 import SpellDetails from "./SpellDetails";
 import Settings from "./Settings";
 import { newSpellModalID } from "../views/NewSpellModal";
+
 type ModalType = "create-spell-group" | "add-spell" | "delete-spell-group" | "change-group-name";
+type AddSourceFilter = "all" | "builtin" | "custom";
+type AddSortMode = "newest" | "oldest" | "name";
+
 export const playerMetadataSpellbookKey = `${APP_KEY}/spellbook`;
 
 const ACTION_FILTER_OPTIONS: StorySelectOption[] = [
@@ -57,8 +64,33 @@ const SPELL_LEVEL_FILTER_OPTIONS: StorySelectOption[] = [
     ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(l => ({ value: String(l), label: `第 ${l} 環` }))
 ];
 
+// Derive a clean category label for both custom and built-in spells
+function resolveSpellPickerCategory(id: string, spell: Spell, isCustom: boolean): string {
+    const explicit = (spell.category || "").trim();
+    if (explicit) return explicit;
+    if (isCustom) return "未分類";
+    if (typeof spell.level === "number" && Number.isFinite(spell.level)) {
+        return spell.level === 0 ? "戲法" : `${spell.level} 環`;
+    }
+
+    const hay = `${id} ${spell.name || ""}`.toLowerCase();
+    if (/(sword|axe|bow|arrow|dagger|claw|bite|slash|melee|strike|weapon|劍|斧|弓|箭|匕首|爪|咬|斬|打擊)/.test(hay)) {
+        return "武器與物理";
+    }
+    if (/(heal|cure|bless|shield|armor|ward|aura|haste|protect|治|癒|護盾|祝福|光環|防護|增益)/.test(hay)) {
+        return "治療與防護";
+    }
+    if (/(cone|breath|spray|wave|thunderwave|扇|吐息|波|噴射)/.test(hay)) {
+        return "扇形與波浪";
+    }
+    if (/(beam|ray|bolt|missile|wall|line|lance|光束|射線|飛彈|牆|箭矢)/.test(hay)) {
+        return "投射與光束";
+    }
+    return "範圍與場控";
+}
+
 // Graceful thumbnail renderer that handles external URLs and missing thumbnails without broken images
-function SpellThumb({ spellDef, size = "md" }: { spellDef?: Spell; size?: "md" | "lg" }) {
+function SpellThumb({ spellDef, size = "md" }: { spellDef?: Spell; size?: "sm" | "md" | "lg" }) {
     const [failed, setFailed] = useState(false);
 
     const src = useMemo(
@@ -70,7 +102,8 @@ function SpellThumb({ spellDef, size = "md" }: { spellDef?: Spell; size?: "md" |
         setFailed(false);
     }, [src]);
 
-    const boxClass = size === "lg" ? "w-full h-16" : "w-8 h-8 rounded-lg";
+    const boxClass =
+        size === "lg" ? "w-full h-16" : size === "sm" ? "w-7 h-7 rounded-lg" : "w-8 h-8 rounded-lg";
 
     if (!src || failed) {
         return (
@@ -87,6 +120,7 @@ function SpellThumb({ spellDef, size = "md" }: { spellDef?: Spell; size?: "md" |
             src={src}
             alt=""
             loading="lazy"
+            decoding="async"
             onError={() => setFailed(true)}
             className={`${boxClass} object-cover bg-black/40 border border-white/10 shrink-0`}
         />
@@ -99,6 +133,7 @@ export default function SpellBook() {
     const [modalOpened, setModalOpened] = useState<ModalType | null>(null);
     const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
     const [searchKeyword, setSearchKeyword] = useState<string>("");
+    const [debouncedSearch, setDebouncedSearch] = useState<string>("");
 
     const [detailsModalOpen, setDetailsModalOpen] = useState(false);
     const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -109,7 +144,15 @@ export default function SpellBook() {
 
     const [groupName, setGroupName] = useState<string>("");
     const [newGroupName, setNewGroupName] = useState<string>("");
-    const [selectedSpellID, setSelectedSpellID] = useState<string>("");
+
+    // Multi-select & categorized Add Spell modal state
+    const [selectedSpellIDs, setSelectedSpellIDs] = useState<string[]>([]);
+    const [addSourceTab, setAddSourceTab] = useState<AddSourceFilter>("all");
+    const [addCategoryFilter, setAddCategoryFilter] = useState<string>("all");
+    const [addSortMode, setAddSortMode] = useState<AddSortMode>("newest");
+    const [addSearchKeyword, setAddSearchKeyword] = useState<string>("");
+    const [debouncedAddSearch, setDebouncedAddSearch] = useState<string>("");
+
     const [allSpellIDs, setAllSpellIDs] = useState<string[]>(spellIDs);
     const [editing, setEditing] = useState(false);
     const [isGM, setIsGM] = useState(false);
@@ -124,6 +167,20 @@ export default function SpellBook() {
 
     const [showVolumeBar, setShowVolumeBar] = useState(false);
     const [masterVolume, setMasterVolume] = useState<number>(() => getMasterSoundVolume());
+
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            setDebouncedSearch(searchKeyword.trim().toLowerCase());
+        }, 120);
+        return () => window.clearTimeout(timer);
+    }, [searchKeyword]);
+
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            setDebouncedAddSearch(addSearchKeyword.trim().toLowerCase());
+        }, 120);
+        return () => window.clearTimeout(timer);
+    }, [addSearchKeyword]);
 
     const verifyAndMigrateGroups = useCallback((json: unknown): Record<string, SpellInstance[]> | null => {
         if (typeof json !== "object" || Array.isArray(json) || json == null) return null;
@@ -163,6 +220,17 @@ export default function SpellBook() {
 
     const closeModal = () => setModalOpened(null);
 
+    const openAddSpellModal = (targetGroup: string) => {
+        playClickSound();
+        setGroupName(targetGroup);
+        setSelectedSpellIDs([]);
+        setAddSourceTab("all");
+        setAddCategoryFilter("all");
+        setAddSearchKeyword("");
+        setDebouncedAddSearch("");
+        setModalOpened("add-spell");
+    };
+
     const toggleGroup = (name: string) =>
         setExpandedGroups(prev => ({ ...prev, [name]: prev[name] === undefined ? false : !prev[name] }));
 
@@ -195,23 +263,28 @@ export default function SpellBook() {
         [groups, setGroups]
     );
 
-    const addSpellToGroup = useCallback(
-        (gName: string, baseId: string) => {
-            if (!baseId) return;
-            const baseSpell = getSpell(baseId, isGM);
-            const defaultParams: Record<string, any> = {};
-            if (baseSpell?.parameters) {
-                baseSpell.parameters.forEach(p => {
-                    if (p.defaultValue !== undefined) defaultParams[p.id] = p.defaultValue;
-                });
-            }
-            const newInstance: SpellInstance = {
-                instanceId: `${baseId}-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`,
-                baseSpellId: baseId,
-                customName: baseSpell?.name,
-                parameters: defaultParams
-            };
-            setGroups({ ...groups, [gName]: [...(groups[gName] ?? []), newInstance] });
+    const addSpellsToGroup = useCallback(
+        (gName: string, baseIds: string[]) => {
+            if (!baseIds || baseIds.length === 0) return;
+            playClickSound();
+            const nowSeed = Date.now().toString(36);
+            const newInstances: SpellInstance[] = baseIds.map((baseId, idx) => {
+                const baseSpell = getSpell(baseId, isGM);
+                const defaultParams: Record<string, any> = {};
+                if (baseSpell?.parameters) {
+                    baseSpell.parameters.forEach(p => {
+                        if (p.defaultValue !== undefined) defaultParams[p.id] = p.defaultValue;
+                    });
+                }
+                return {
+                    instanceId: `${baseId}-${nowSeed}-${idx}-${Math.random().toString(36).substring(2, 5)}`,
+                    baseSpellId: baseId,
+                    customName: baseSpell?.name,
+                    parameters: defaultParams
+                };
+            });
+            setGroups({ ...groups, [gName]: [...(groups[gName] ?? []), ...newInstances] });
+            setSelectedSpellIDs([]);
             closeModal();
         },
         [groups, setGroups, isGM]
@@ -271,6 +344,7 @@ export default function SpellBook() {
         setSelectedInstance({ groupName: gName, instance });
         setDetailsModalOpen(true);
     }, []);
+
     const openWorkshopForSpell = useCallback((baseSpellId: string) => {
         playClickSound();
         Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]).then(
@@ -287,6 +361,7 @@ export default function SpellBook() {
             }
         );
     }, []);
+
     const castSpell = useCallback(async (instance: SpellInstance) => {
         playClickSound();
         setSelectedSpell(instance.baseSpellId);
@@ -511,33 +586,122 @@ export default function SpellBook() {
         };
     }, [obr.ready, obr.sceneReady, refreshAvailableSpellList]);
 
-    const addSpellOptions: VisualSpellOption[] = useMemo(() => {
+    // Build categorized spell catalog for the multi-select Add Spell modal
+    const addPickerCatalog = useMemo(() => {
         void refreshTick;
+        const localCustomOrder = safeJsonParse<string[]>(
+            localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
+            []
+        );
+        const orderIndexMap = new Map(localCustomOrder.map((id, idx) => [`$.${id}`, idx]));
+
         return allSpellIDs
-            .map(id => {
+            .map((id, rawIdx) => {
                 const sp = getSpell(id, isGM);
                 if (!sp) return null;
                 const isCustom = id.startsWith("$.");
+                const category = resolveSpellPickerCategory(id, sp, isCustom);
+                const sortTime = isCustom
+                    ? typeof sp.createdAt === "number"
+                        ? sp.createdAt
+                        : (orderIndexMap.get(id) ?? rawIdx)
+                    : rawIdx;
                 return {
-                    value: id,
+                    id,
+                    spell: sp,
                     label: sp.name || id,
-                    thumbnailUrl: resolveSpellThumbnailUrl(sp.thumbnail, sp.blueprints),
-                    badge: isCustom ? "自訂" : undefined,
-                    subtitle: isCustom ? id : undefined
-                } as VisualSpellOption;
+                    isCustom,
+                    category,
+                    sortTime
+                };
             })
-            .filter((o): o is VisualSpellOption => o !== null)
-            .sort((a, b) => a.label.localeCompare(b.label, "zh-Hant"));
+            .filter(
+                (
+                    entry
+                ): entry is {
+                    id: string;
+                    spell: Spell;
+                    label: string;
+                    isCustom: boolean;
+                    category: string;
+                    sortTime: number;
+                } => entry !== null
+            );
     }, [allSpellIDs, isGM, refreshTick]);
+
+    const addSourceCounts = useMemo(() => {
+        let builtin = 0;
+        let custom = 0;
+        for (const item of addPickerCatalog) {
+            if (item.isCustom) custom++;
+            else builtin++;
+        }
+        return { all: addPickerCatalog.length, builtin, custom };
+    }, [addPickerCatalog]);
+
+    const addCategoryOptions: StorySelectOption[] = useMemo(() => {
+        const cats = new Set<string>();
+        for (const item of addPickerCatalog) {
+            if (addSourceTab === "builtin" && item.isCustom) continue;
+            if (addSourceTab === "custom" && !item.isCustom) continue;
+            cats.add(item.category);
+        }
+        const sorted = Array.from(cats).sort((a, b) => {
+            if (a === "未分類") return 1;
+            if (b === "未分類") return -1;
+            return a.localeCompare(b, "zh-Hant");
+        });
+        return [{ value: "all", label: "全部分類" }, ...sorted.map(c => ({ value: c, label: c }))];
+    }, [addPickerCatalog, addSourceTab]);
+
+    const filteredAddPickerItems = useMemo(() => {
+        const list = addPickerCatalog.filter(item => {
+            if (addSourceTab === "builtin" && item.isCustom) return false;
+            if (addSourceTab === "custom" && !item.isCustom) return false;
+            if (addCategoryFilter !== "all" && item.category !== addCategoryFilter) return false;
+            if (!debouncedAddSearch) return true;
+            return (
+                item.label.toLowerCase().includes(debouncedAddSearch) ||
+                item.id.toLowerCase().includes(debouncedAddSearch) ||
+                item.category.toLowerCase().includes(debouncedAddSearch)
+            );
+        });
+
+        return [...list].sort((a, b) => {
+            if (addSortMode === "newest") {
+                if (a.isCustom !== b.isCustom) return a.isCustom ? -1 : 1;
+                if (a.isCustom && b.isCustom && b.sortTime !== a.sortTime) {
+                    return b.sortTime - a.sortTime;
+                }
+            } else if (addSortMode === "oldest") {
+                if (a.isCustom !== b.isCustom) return a.isCustom ? -1 : 1;
+                if (a.isCustom && b.isCustom && a.sortTime !== b.sortTime) {
+                    return a.sortTime - b.sortTime;
+                }
+            }
+            return a.label.localeCompare(b.label, "zh-Hant");
+        });
+    }, [addPickerCatalog, addSourceTab, addCategoryFilter, debouncedAddSearch, addSortMode]);
+
+    const existingGroupSpellIdSet = useMemo(() => {
+        const list = groups[groupName] || [];
+        return new Set(list.map(inst => inst.baseSpellId));
+    }, [groups, groupName]);
+
+    const toggleSpellSelection = (id: string) => {
+        playClickSound();
+        setSelectedSpellIDs(prev =>
+            prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+        );
+    };
 
     // Selected Token Spells & Actions View
     if (tokenSpells.length > 0) {
-        const kw = searchKeyword.trim().toLowerCase();
         const displayedSpells = tokenSpells.filter(s => {
             if (s.type !== tokenTab) return false;
             if (tokenTab === "action" && actionFilter !== "all" && s.subType !== actionFilter) return false;
             if (tokenTab === "spell" && spellFilter !== "all" && s.subType !== spellFilter) return false;
-            if (kw && !String(s.name || "").toLowerCase().includes(kw)) return false;
+            if (debouncedSearch && !String(s.name || "").toLowerCase().includes(debouncedSearch)) return false;
             return true;
         });
 
@@ -643,8 +807,13 @@ export default function SpellBook() {
         );
     }
 
-    const kw = searchKeyword.trim().toLowerCase();
     const groupEntries = Object.entries(groups);
+    const addSortTitle =
+        addSortMode === "newest"
+            ? "目前排序：最新優先，點擊切換"
+            : addSortMode === "oldest"
+            ? "目前排序：最舊優先，點擊切換"
+            : "目前排序：名稱順序，點擊切換";
 
     return (
         <div className="flex flex-col gap-3 px-1 pb-6 text-white font-sans select-none">
@@ -795,7 +964,7 @@ export default function SpellBook() {
             {/* Spell Groups */}
             <div className="flex flex-col gap-3.5">
                 {groupEntries.map(([gName, spells], index) => {
-                    const isExpanded = kw ? true : expandedGroups[gName] !== false;
+                    const isExpanded = debouncedSearch ? true : expandedGroups[gName] !== false;
                     const resolvedItems = spells
                         .map(inst => ({
                             inst,
@@ -803,12 +972,16 @@ export default function SpellBook() {
                         }))
                         .filter(({ inst, def }) => {
                             if (!def) return false;
-                            if (!kw) return true;
+                            if (!debouncedSearch) return true;
                             const label = (inst.customName || def.name || inst.baseSpellId).toLowerCase();
-                            return label.includes(kw) || inst.baseSpellId.toLowerCase().includes(kw);
+                            return (
+                                label.includes(debouncedSearch) ||
+                                inst.baseSpellId.toLowerCase().includes(debouncedSearch) ||
+                                (def.category || "").toLowerCase().includes(debouncedSearch)
+                            );
                         });
 
-                    if (kw && resolvedItems.length === 0) return null;
+                    if (debouncedSearch && resolvedItems.length === 0) return null;
 
                     return (
                         <div key={gName} className="flex flex-col gap-2">
@@ -834,12 +1007,7 @@ export default function SpellBook() {
                                             <button
                                                 type="button"
                                                 title="新增法術至此組"
-                                                onClick={() => {
-                                                    playClickSound();
-                                                    setGroupName(gName);
-                                                    setSelectedSpellID("");
-                                                    setModalOpened("add-spell");
-                                                }}
+                                                onClick={() => openAddSpellModal(gName)}
                                                 className="p-1 rounded text-gray-300 hover:text-[#bb99ff] hover:bg-white/10 outline-none"
                                             >
                                                 <FaCirclePlus className="w-3 h-3" />
@@ -923,7 +1091,13 @@ export default function SpellBook() {
                                                     </div>
                                                     <div className="flex items-center gap-1 mt-0.5">
                                                         <span className="text-[10px] font-bold text-gray-400 truncate">
-                                                            {isCustom ? "自訂法術" : hasParams ? "可調參數" : "點擊施放"}
+                                                            {def!.category
+                                                                ? def!.category
+                                                                : isCustom
+                                                                ? "自訂法術"
+                                                                : hasParams
+                                                                ? "可調參數"
+                                                                : "點擊施放"}
                                                         </span>
                                                     </div>
                                                 </div>
@@ -991,12 +1165,7 @@ export default function SpellBook() {
                                     {editing && (
                                         <button
                                             type="button"
-                                            onClick={() => {
-                                                playClickSound();
-                                                setGroupName(gName);
-                                                setSelectedSpellID("");
-                                                setModalOpened("add-spell");
-                                            }}
+                                            onClick={() => openAddSpellModal(gName)}
                                             className="flex items-center justify-center gap-1.5 p-2 rounded-xl border border-dashed border-panel-inactive hover:border-panel-active text-xs font-bold text-gray-400 hover:text-[#bb99ff] transition-colors outline-none min-h-[48px]"
                                         >
                                             <FaCirclePlus className="w-3.5 h-3.5" /> 加入法術
@@ -1031,7 +1200,7 @@ export default function SpellBook() {
             {detailsModalOpen && (
                 <div
                     onClick={() => setDetailsModalOpen(false)}
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-150"
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 animate-in fade-in duration-150"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
@@ -1069,7 +1238,7 @@ export default function SpellBook() {
             {settingsModalOpen && (
                 <div
                     onClick={() => setSettingsModalOpen(false)}
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-150"
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 animate-in fade-in duration-150"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
@@ -1099,7 +1268,7 @@ export default function SpellBook() {
             {modalOpened === "create-spell-group" && (
                 <div
                     onClick={closeModal}
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
@@ -1140,7 +1309,7 @@ export default function SpellBook() {
             {modalOpened === "change-group-name" && (
                 <div
                     onClick={closeModal}
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
@@ -1181,7 +1350,7 @@ export default function SpellBook() {
             {modalOpened === "delete-spell-group" && (
                 <div
                     onClick={closeModal}
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
@@ -1211,40 +1380,215 @@ export default function SpellBook() {
                 </div>
             )}
 
-            {/* Add Spell Modal */}
+            {/* Multi-Select & Categorized Add Spell Modal */}
             {modalOpened === "add-spell" && (
                 <div
                     onClick={closeModal}
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-3"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
-                        className="w-full max-w-[340px] flex flex-col gap-3 shadow-2xl rounded-2xl bg-panel-content p-5 border border-panel-inactive"
+                        className="w-full max-w-[360px] max-h-[84vh] flex flex-col gap-2.5 shadow-2xl rounded-2xl bg-panel-content p-4 border border-panel-inactive overflow-hidden"
                     >
-                        <h3 className="text-sm font-black text-white">新增法術至「{groupName}」</h3>
-                        <VisualSpellPicker
-                            value={selectedSpellID}
-                            options={addSpellOptions}
-                            mode="inline"
-                            searchPlaceholder="搜尋內建或自訂法術..."
-                            onChange={setSelectedSpellID}
-                        />
-                        <div className="flex justify-end gap-2 pt-2 border-t border-panel-base">
+                        <div className="flex items-center justify-between gap-2 shrink-0">
+                            <h3 className="text-sm font-black text-white truncate">
+                                新增法術至「{groupName}」
+                            </h3>
                             <button
                                 type="button"
                                 onClick={closeModal}
-                                className="px-4 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
+                                className="text-gray-400 hover:text-white outline-none shrink-0"
                             >
-                                取消
+                                <FaXmark className="w-4 h-4" />
                             </button>
+                        </div>
+
+                        {/* Source Segmented Filter: All / Built-in / Custom */}
+                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-panel-base border border-white/5 shrink-0">
+                            {(
+                                [
+                                    { id: "all", label: `全部 ${addSourceCounts.all}` },
+                                    { id: "builtin", label: `預設 ${addSourceCounts.builtin}` },
+                                    { id: "custom", label: `自訂 ${addSourceCounts.custom}` }
+                                ] as const
+                            ).map(tab => (
+                                <button
+                                    key={tab.id}
+                                    type="button"
+                                    onClick={() => {
+                                        playClickSound();
+                                        setAddSourceTab(tab.id);
+                                        setAddCategoryFilter("all");
+                                    }}
+                                    className={`py-1 rounded-lg text-[11px] font-bold transition-colors outline-none ${
+                                        addSourceTab === tab.id
+                                            ? "bg-panel-active text-white shadow-sm"
+                                            : "text-gray-400 hover:text-white"
+                                    }`}
+                                >
+                                    {tab.label}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Search Input */}
+                        <div className="flex items-center bg-panel-base rounded-xl border border-panel-inactive/70 focus-within:border-panel-active px-2.5 py-1.5 shrink-0 transition-colors">
+                            <FaMagnifyingGlass className="w-3 h-3 text-gray-400 mr-2 shrink-0" />
+                            <input
+                                autoFocus
+                                type="text"
+                                value={addSearchKeyword}
+                                onChange={e => setAddSearchKeyword(e.target.value)}
+                                placeholder="搜尋預設、自訂法術或分類..."
+                                className="flex-1 min-w-0 bg-transparent text-xs font-bold text-white outline-none placeholder:text-gray-500"
+                            />
+                            {addSearchKeyword && (
+                                <button
+                                    type="button"
+                                    onClick={() => setAddSearchKeyword("")}
+                                    className="text-gray-400 hover:text-white outline-none"
+                                >
+                                    <FaXmark className="w-3 h-3" />
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Category Dropdown & Icon-only Sort Toggle */}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex-1 min-w-0">
+                                <StorySelect
+                                    value={addCategoryFilter}
+                                    options={addCategoryOptions}
+                                    variant="subtle"
+                                    onChange={setAddCategoryFilter}
+                                />
+                            </div>
                             <button
                                 type="button"
-                                disabled={!selectedSpellID}
-                                onClick={() => addSpellToGroup(groupName, selectedSpellID)}
-                                className="px-4 py-1.5 rounded-full text-xs font-black bg-panel-active text-white outline-none disabled:opacity-45"
+                                onClick={() => {
+                                    playClickSound();
+                                    setAddSortMode(prev =>
+                                        prev === "newest" ? "oldest" : prev === "oldest" ? "name" : "newest"
+                                    );
+                                }}
+                                title={addSortTitle}
+                                className={`h-8 w-8 rounded-xl border flex items-center justify-center shrink-0 outline-none transition-colors ${
+                                    addSortMode === "newest"
+                                        ? "bg-panel-active/20 border-panel-active/60 text-[#d8b4fe]"
+                                        : addSortMode === "oldest"
+                                        ? "bg-sky-500/20 border-sky-400/50 text-sky-300"
+                                        : "bg-panel-base border-panel-inactive text-gray-300 hover:text-white"
+                                }`}
                             >
-                                加入
+                                {addSortMode === "newest" && <FaArrowDownWideShort className="w-3.5 h-3.5" />}
+                                {addSortMode === "oldest" && <FaArrowUpShortWide className="w-3.5 h-3.5" />}
+                                {addSortMode === "name" && <FaArrowDownAZ className="w-3.5 h-3.5" />}
                             </button>
+                        </div>
+
+                        {/* Multi-select Spell List */}
+                        <div className="flex-1 min-h-[160px] max-h-[300px] overflow-y-auto editor-scrollbar rounded-xl bg-panel-base/75 border border-white/5 divide-y divide-white/5">
+                            {filteredAddPickerItems.length === 0 ? (
+                                <div className="py-10 text-center text-xs font-bold text-gray-500">
+                                    找不到符合條件的法術
+                                </div>
+                            ) : (
+                                filteredAddPickerItems.map(item => {
+                                    const checked = selectedSpellIDs.includes(item.id);
+                                    const alreadyInGroup = existingGroupSpellIdSet.has(item.id);
+                                    return (
+                                        <button
+                                            key={item.id}
+                                            type="button"
+                                            onClick={() => toggleSpellSelection(item.id)}
+                                            className={`w-full text-left flex items-center gap-2.5 px-2.5 py-2 transition-colors outline-none ${
+                                                checked
+                                                    ? "bg-panel-active/20"
+                                                    : "hover:bg-white/5"
+                                            }`}
+                                        >
+                                            <div
+                                                className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors ${
+                                                    checked
+                                                        ? "bg-panel-active border-panel-active text-white"
+                                                        : "border-gray-500 bg-transparent"
+                                                }`}
+                                            >
+                                                {checked && <FaCheck className="w-2.5 h-2.5" />}
+                                            </div>
+
+                                            <SpellThumb spellDef={item.spell} size="sm" />
+
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="text-xs font-bold text-white truncate">
+                                                        {item.label}
+                                                    </span>
+                                                    {item.isCustom && (
+                                                        <span className="px-1.5 py-0.2 rounded bg-panel-active/25 text-[#d8b4fe] text-[9.5px] font-black shrink-0">
+                                                            自訂
+                                                        </span>
+                                                    )}
+                                                    {alreadyInGroup && (
+                                                        <span className="text-[9.5px] font-bold text-emerald-400/85 shrink-0">
+                                                            已在組內
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-400">
+                                                    <span className="truncate">{item.category}</span>
+                                                    {item.isCustom && (
+                                                        <span className="font-mono text-gray-500 truncate">
+                                                            {item.id}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </button>
+                                    );
+                                })
+                            )}
+                        </div>
+
+                        {/* Multi-select Footer */}
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-panel-base shrink-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-xs font-bold text-gray-300 shrink-0">
+                                    已選 {selectedSpellIDs.length} 項
+                                </span>
+                                {selectedSpellIDs.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            playClickSound();
+                                            setSelectedSpellIDs([]);
+                                        }}
+                                        className="text-[11px] font-bold text-gray-400 hover:text-rose-300 outline-none shrink-0"
+                                    >
+                                        清空
+                                    </button>
+                                )}
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={closeModal}
+                                    className="px-3.5 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
+                                >
+                                    取消
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={selectedSpellIDs.length === 0}
+                                    onClick={() => addSpellsToGroup(groupName, selectedSpellIDs)}
+                                    className="px-4 py-1.5 rounded-full text-xs font-black bg-panel-active text-white outline-none disabled:opacity-45"
+                                >
+                                    {selectedSpellIDs.length > 1
+                                        ? `批次加入 ${selectedSpellIDs.length}`
+                                        : "加入"}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

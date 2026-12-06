@@ -1031,11 +1031,22 @@ function getNormalizedSoundTracks(instruction: EffectInstruction, instanceCount:
 async function processInstruction(
     instruction: EffectInstruction,
     dpi: number,
+    playerId: string,
+    playerRole: "GM" | "PLAYER",
+    pendingTimers: Set<number>,
     spellName?: string,
     spellCaster?: string,
     interaction?: Interaction,
     castKey?: string
 ) {
+    const scheduleTimer = (fn: () => void, ms: number) => {
+        const handle = window.setTimeout(() => {
+            pendingTimers.delete(handle);
+            fn();
+        }, ms);
+        pendingTimers.add(handle);
+    };
+
     const doMoreWork = async (instructions?: EffectInstruction[]) => {
         if (instructions == undefined || !Array.isArray(instructions)) return;
         await Promise.allSettled(
@@ -1043,6 +1054,9 @@ async function processInstruction(
                 processInstruction(
                     child,
                     dpi,
+                    playerId,
+                    playerRole,
+                    pendingTimers,
                     spellName,
                     spellCaster,
                     interaction,
@@ -1051,8 +1065,6 @@ async function processInstruction(
             )
         );
     };
-
-    const [playerId, playerRole] = await Promise.all([OBR.player.getId(), OBR.player.getRole()]);
 
     if (instruction.delay) {
         if (typeof instruction.delay !== "number" || instruction.delay < 0) return;
@@ -1083,19 +1095,17 @@ async function processInstruction(
                 })
             }))
         ),
-        videoUrls.length > 0 ? prefetchAssets(videoUrls) : Promise.resolve([])
+        videoUrls.length > 0 ? prefetchAssets(videoUrls, false) : Promise.resolve([])
     ]);
 
     for (const item of preparedSingles) {
         if (!item.play) continue;
         if (item.delay > 0) {
-            window.setTimeout(() => item.play!(), item.delay);
+            scheduleTimer(() => item.play!(), item.delay);
         } else {
             item.play();
         }
     }
-
-    
 
     if (instruction.type === "effect") {
         if (shouldSkipEffect) return;
@@ -1112,7 +1122,7 @@ async function processInstruction(
                         .then(playFn => {
                             if (!playFn) return;
                             if (track.delay > 0) {
-                                window.setTimeout(() => playFn(), track.delay);
+                                scheduleTimer(() => playFn(), track.delay);
                             } else {
                                 playFn();
                             }
@@ -1145,13 +1155,20 @@ async function processInstruction(
 
 export function setupMessageListener() {
     let cachedPlayerId: string | undefined;
+    let cachedPlayerRole: "GM" | "PLAYER" | undefined;
     let cachedDpi: number | undefined;
     let cachedParty: any[] = [];
+    const pendingTimers = new Set<number>();
 
     OBR.player.getId().then(id => (cachedPlayerId = id));
+    OBR.player.getRole().then(role => (cachedPlayerRole = role));
     OBR.scene.grid.getDpi().then(dpi => (cachedDpi = dpi));
     OBR.party.getPlayers().then(players => (cachedParty = players));
 
+    const unsubPlayer = OBR.player.onChange(player => {
+        cachedPlayerId = player.id;
+        cachedPlayerRole = player.role;
+    });
     const unsubGrid = OBR.scene.grid.onChange(grid => (cachedDpi = grid.dpi));
     const unsubParty = OBR.party.onChange(players => (cachedParty = players));
 
@@ -1171,6 +1188,7 @@ export function setupMessageListener() {
         let spellCaster = messageData.spellData ? messageData.spellData.caster : undefined;
 
         const playerId = cachedPlayerId ?? (await OBR.player.getId());
+        const playerRole = cachedPlayerRole ?? (await OBR.player.getRole());
         const dpi = cachedDpi ?? (await OBR.scene.grid.getDpi());
 
         if (!spellCaster) {
@@ -1195,7 +1213,7 @@ export function setupMessageListener() {
             collectAllSoundUrls(messageData.instructions, allSoundUrls);
 
             await Promise.all([
-                allVideoUrls.size > 0 ? prefetchAssets(Array.from(allVideoUrls)) : Promise.resolve([]),
+                allVideoUrls.size > 0 ? prefetchAssets(Array.from(allVideoUrls), false) : Promise.resolve([]),
                 ...Array.from(allSoundUrls).map(s => preloadSound(s, false).catch(() => ""))
             ]);
 
@@ -1213,6 +1231,9 @@ export function setupMessageListener() {
                     await processInstruction(
                         instruction,
                         dpi,
+                        playerId,
+                        playerRole,
+                        pendingTimers,
                         spellName,
                         spellCaster,
                         interaction,
@@ -1226,6 +1247,9 @@ export function setupMessageListener() {
     });
 
     return () => {
+        pendingTimers.forEach(handle => window.clearTimeout(handle));
+        pendingTimers.clear();
+        unsubPlayer();
         unsubGrid();
         unsubParty();
         unsubMessage();

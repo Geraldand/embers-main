@@ -35,7 +35,13 @@ export interface Parameter {
 export interface Spell {
     // The name of the effect to play
     name?: string;
-    
+
+    // Optional custom category label preserved in JSON backups
+    category?: string;
+
+    // Creation timestamp in milliseconds for newest and oldest sorting
+    createdAt?: number;
+
     // Add level property for spell tier categorization
     level?: number;
     

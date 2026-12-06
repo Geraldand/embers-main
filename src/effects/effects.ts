@@ -32,18 +32,96 @@ export interface EffectVisualOptions {
     deterministicId?: string;
 }
 
+export interface PrewarmBroadcastPayload {
+    videos: string[];
+    sounds: string[];
+    priority: "high" | "background";
+}
+
+export const PREWARM_CHANNEL = `${APP_KEY}/asset-prewarm`;
 export const effects = effectsJSON as unknown as Effects;
 export const effectNames = gatherEffectNames();
 export const effectMetadataKey = `${APP_KEY}/effect-id`;
 export const spellMetadataKey = `${APP_KEY}/spell-id`;
-const inFlightPrefetches = new Map<string, Promise<void>>();
+
+const inFlightPrefetches = new Map<string, Promise<boolean>>();
+const verifiedAssetUrls = new Set<string>();
+const queuedBackgroundUrls = new Set<string>();
 const actualVideoDurations = new Map<string, number>();
+const broadcastedPrewarmUrls = new Set<string>();
+const activeLocalEffectIds = new Set<string>();
+let activeEffectGeneration = 0;
 let globalVideoVariantSeq = 0;
 
 export function nextVideoVariantSeq(): number {
     globalVideoVariantSeq = (globalVideoVariantSeq + 1) % 1000000;
     return globalVideoVariantSeq;
 }
+
+export function isAssetVerifiedOrInline(url: string): boolean {
+    const clean = (url || "").split("#")[0].trim();
+    if (!clean) return false;
+    if (clean.startsWith("data:") || clean.startsWith("blob:")) return true;
+    return verifiedAssetUrls.has(clean);
+}
+
+// Clear any leftover local temporary effects when switching scenes
+export function cleanupActiveLocalEffects() {
+    activeEffectGeneration++;
+    if (activeLocalEffectIds.size === 0) return;
+    const idsToDelete = Array.from(activeLocalEffectIds);
+    activeLocalEffectIds.clear();
+    OBR.scene.local.deleteItems(idsToDelete).catch(() => {});
+}
+
+// Send lightweight chunked prewarm URL lists to remote players without touching metadata
+export async function broadcastPrewarmAssets(
+    videoUrls: string[],
+    soundUrls: string[],
+    priority: "high" | "background" = "background",
+    force: boolean = false
+) {
+    const cleanVideos = Array.from(
+        new Set(
+            videoUrls
+                .map(u => (u || "").split("#")[0].trim())
+                .filter(u => u && !u.startsWith("data:") && !u.startsWith("blob:"))
+        )
+    );
+    const cleanSounds = Array.from(
+        new Set(
+            soundUrls
+                .map(u => (u || "").trim())
+                .filter(u => u && u !== "none" && !u.startsWith("data:") && !u.startsWith("blob:"))
+        )
+    );
+
+    const videosToSend = force
+        ? cleanVideos
+        : cleanVideos.filter(u => !broadcastedPrewarmUrls.has(`v:${u}`));
+    const soundsToSend = force
+        ? cleanSounds
+        : cleanSounds.filter(u => !broadcastedPrewarmUrls.has(`s:${u}`));
+
+    if (videosToSend.length === 0 && soundsToSend.length === 0) return;
+
+    videosToSend.forEach(u => broadcastedPrewarmUrls.add(`v:${u}`));
+    soundsToSend.forEach(u => broadcastedPrewarmUrls.add(`s:${u}`));
+
+    const CHUNK_SIZE = 18;
+    const maxLen = Math.max(videosToSend.length, soundsToSend.length);
+    for (let i = 0; i < maxLen; i += CHUNK_SIZE) {
+        const payload: PrewarmBroadcastPayload = {
+            videos: videosToSend.slice(i, i + CHUNK_SIZE),
+            sounds: soundsToSend.slice(i, i + CHUNK_SIZE),
+            priority
+        };
+        await OBR.broadcast
+            .sendMessage(PREWARM_CHANNEL, payload, { destination: "REMOTE" })
+            .catch(() => {});
+    }
+}
+
 function isEffect(obj: unknown): obj is Effect {
     const effectObject = obj as Effect;
     return effectObject.basename != undefined && effectObject.type != undefined && effectObject.variants != undefined;
@@ -161,12 +239,30 @@ export async function registerEffect(
 ) {
     const urls = images.map(img => img.image.url).filter(Boolean);
     if (urls.length > 0) {
-        await prefetchAssets(urls);
+        await prefetchAssets(urls, false);
     }
 
+    // Block missing or broken media URLs before adding to canvas to prevent red error boxes
+    const validImages = images.filter(img => isAssetVerifiedOrInline(img.image.url));
+    if (validImages.length === 0) {
+        if (urls.length > 0) {
+            console.warn("[Embers] Skipped missing or unreadable effect asset:", urls);
+            OBR.player
+                .getId()
+                .then(myId => {
+                    if (!spellCaster || myId === spellCaster) {
+                        OBR.notification.show("部分法術素材暫時無法載入，已略過避免顯示錯誤框", "WARNING");
+                    }
+                })
+                .catch(() => {});
+        }
+        return;
+    }
+
+    const validUrls = validImages.map(img => img.image.url).filter(Boolean);
     const attachments: Item[] = [];
     if (visualOpts?.color && hasActiveColorFilter(visualOpts.color)) {
-        for (const img of images) {
+        for (const img of validImages) {
             const attachment = buildColorAttachmentItem(img, visualOpts.color);
             if (attachment) {
                 attachments.push(attachment);
@@ -177,8 +273,8 @@ export async function registerEffect(
     if (duration > 0) {
         let effectiveDuration = duration;
         // Clamp only auto-computed one-shot durations so explicit duration or multi-loop settings are respected
-        if (!visualOpts?.isExplicitDuration && urls.length > 0) {
-            const cleanUrl = urls[0].split("#")[0];
+        if (!visualOpts?.isExplicitDuration && validUrls.length > 0) {
+            const cleanUrl = validUrls[0].split("#")[0];
             const detectedDuration = actualVideoDurations.get(cleanUrl);
             if (detectedDuration && detectedDuration > 0) {
                 effectiveDuration = Math.min(effectiveDuration, detectedDuration);
@@ -199,7 +295,7 @@ export async function registerEffect(
                     motion: visualOpts?.motion,
                     pathSource: visualOpts?.pathSource,
                     pathDestination: visualOpts?.pathDestination,
-                    items: images.map(img => ({
+                    items: validImages.map(img => ({
                         id: img.id,
                         url: img.image.url.split("#")[0],
                         mime: img.image.mime || "video/webm",
@@ -223,11 +319,11 @@ export async function registerEffect(
         const needsMotion = Boolean(visualOpts?.motion && hasActiveMotion(visualOpts.motion));
         const needsFade = hasAnimatedColorFade(visualOpts?.color);
         if (needsMotion || needsFade) {
-            const fallbackPos = images[0]?.position ?? { x: 0, y: 0 };
+            const fallbackPos = validImages[0]?.position ?? { x: 0, y: 0 };
             const pathSrc = visualOpts?.pathSource ?? fallbackPos;
             const pathDst = visualOpts?.pathDestination ?? fallbackPos;
             await runAnimatedLocalEffects(
-                images,
+                validImages,
                 attachments,
                 effectiveDuration,
                 visualOpts?.motion,
@@ -239,21 +335,27 @@ export async function registerEffect(
             return;
         }
 
-        const allLocalItems: Item[] = [...images, ...attachments];
+        const allLocalItems: Item[] = [...validImages, ...attachments];
         const allIds = allLocalItems.map(item => item.id);
+        const currentGen = activeEffectGeneration;
+        allIds.forEach(id => activeLocalEffectIds.add(id));
+
         await OBR.scene.local.addItems(allLocalItems);
 
         try {
             // Trim a small tail margin for WebM videos so they never flash back to frame zero
-            const isWebm = urls.length > 0 && urls[0].toLowerCase().includes(".webm");
+            const isWebm = validUrls.length > 0 && validUrls[0].toLowerCase().includes(".webm");
             const safetyMargin = isWebm ? Math.min(110, Math.floor(effectiveDuration * 0.08)) : 0;
             const waitTime = Math.max(90, effectiveDuration - safetyMargin);
             await waitMs(waitTime);
         } finally {
-            await OBR.scene.local.deleteItems(allIds).catch(() => {});
+            allIds.forEach(id => activeLocalEffectIds.delete(id));
+            if (currentGen === activeEffectGeneration) {
+                await OBR.scene.local.deleteItems(allIds).catch(() => {});
+            }
         }
     } else {
-        const allGlobalItems: Item[] = [...images, ...attachments];
+        const allGlobalItems: Item[] = [...validImages, ...attachments];
         const commitGlobalItems = async () => {
             // Deduplicate persistent global items across multiple open GM tabs
             const ids = allGlobalItems.map(item => item.id);
@@ -525,6 +627,103 @@ function probeVideoDuration(blob: Blob): Promise<number | null> {
     });
 }
 
+// Fallback media verification for valid hosts that disallow CORS fetch
+function probeMediaElementFallback(url: string): Promise<boolean> {
+    return new Promise(resolve => {
+        const isWebm = url.toLowerCase().includes(".webm");
+        if (isWebm) {
+            const video = document.createElement("video");
+            video.preload = "auto";
+            video.muted = true;
+            let settled = false;
+
+            const finish = (ok: boolean) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (ok && Number.isFinite(video.duration) && video.duration > 0 && !actualVideoDurations.has(url)) {
+                    actualVideoDurations.set(url, Math.round(video.duration * 1000));
+                }
+                video.removeAttribute("src");
+                video.load();
+                resolve(ok);
+            };
+
+            const timer = window.setTimeout(() => finish(false), 4000);
+            video.onloadeddata = () => finish(true);
+            video.onerror = () => finish(false);
+            video.src = url;
+            video.load();
+        } else {
+            const img = new window.Image();
+            let settled = false;
+            const finish = (ok: boolean) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(ok);
+            };
+            const timer = window.setTimeout(() => finish(false), 4000);
+            img.onload = () => finish(true);
+            img.onerror = () => finish(false);
+            img.src = url;
+        }
+    });
+}
+
+async function fetchAndVerifySingleAsset(asset: string, allowRetry: boolean): Promise<boolean> {
+    const attemptFetch = async (cacheMode: RequestCache): Promise<"ok" | "http_fail" | "network_error"> => {
+        try {
+            const response = await fetch(asset, { mode: "cors", cache: cacheMode });
+            if (!response.ok) {
+                return "http_fail";
+            }
+            const contentType = (response.headers.get("content-type") || "").toLowerCase();
+            if (contentType.includes("text/html")) {
+                return "http_fail";
+            }
+            const blob = await response.blob();
+            if (blob.size === 0) {
+                return "http_fail";
+            }
+            verifiedAssetUrls.add(asset);
+            if (asset.toLowerCase().includes(".webm") && !actualVideoDurations.has(asset)) {
+                const realDuration = await probeVideoDuration(blob);
+                if (realDuration) {
+                    actualVideoDurations.set(asset, realDuration);
+                }
+            }
+            return "ok";
+        } catch {
+            return "network_error";
+        }
+    };
+
+    const first = await attemptFetch("force-cache");
+    if (first === "ok") return true;
+
+    if (allowRetry) {
+        await waitMs(220);
+        const second = await attemptFetch("no-store");
+        if (second === "ok") return true;
+        if (second === "network_error") {
+            const fallbackOk = await probeMediaElementFallback(asset);
+            if (fallbackOk) {
+                verifiedAssetUrls.add(asset);
+                return true;
+            }
+        }
+    } else if (first === "network_error") {
+        const fallbackOk = await probeMediaElementFallback(asset);
+        if (fallbackOk) {
+            verifiedAssetUrls.add(asset);
+            return true;
+        }
+    }
+
+    return false;
+}
+
 const backgroundVideoQueue: (() => Promise<void>)[] = [];
 let activeVideoDownloads = 0;
 const MAX_CONCURRENT_VIDEOS = 2;
@@ -542,47 +741,58 @@ function processVideoQueue() {
     }
 }
 
-export function prefetchAssets(assets: string[], isBackground: boolean = false) {
+export function prefetchAssets(assets: string[], isBackground: boolean = false): Promise<boolean[]> {
     const fetches = assets.map(rawAsset => {
-        const asset = rawAsset.split("#")[0];
+        const asset = (rawAsset || "").split("#")[0].trim();
+        if (!asset || asset.startsWith("data:") || asset.startsWith("blob:")) {
+            return Promise.resolve(true);
+        }
+        if (verifiedAssetUrls.has(asset)) {
+            return Promise.resolve(true);
+        }
+
         const existing = inFlightPrefetches.get(asset);
         if (existing) {
             return existing;
         }
 
-        const downloadAndProbe = async () => {
-            try {
-                const response = await fetch(asset, { mode: "cors", cache: "force-cache" });
-                if (!response.ok) {
+        const startDownload = (allowRetry: boolean): Promise<boolean> => {
+            const active = inFlightPrefetches.get(asset);
+            if (active) return active;
+
+            const promise = fetchAndVerifySingleAsset(asset, allowRetry).then(ok => {
+                if (!ok) {
                     inFlightPrefetches.delete(asset);
-                    return;
                 }
-                const blob = await response.blob();
-                // Read and store the real WebM video duration in milliseconds
-                if (asset.toLowerCase().includes(".webm") && !actualVideoDurations.has(asset)) {
-                    const realDuration = await probeVideoDuration(blob);
-                    if (realDuration) {
-                        actualVideoDurations.set(asset, realDuration);
-                    }
-                }
-            } catch (e) {
-                inFlightPrefetches.delete(asset);
-                console.warn(`[Embers] Prefetch failed for ${asset}`, e);
-            }
+                return ok;
+            });
+            inFlightPrefetches.set(asset, promise);
+            return promise;
         };
 
-        const promise = isBackground
-            ? new Promise<void>((resolve) => {
-                  backgroundVideoQueue.push(async () => {
-                      await downloadAndProbe();
-                      resolve();
-                  });
-                  processVideoQueue();
-              })
-            : downloadAndProbe();
+        // Urgent casts and aiming prewarms bypass the background queue immediately
+        if (!isBackground) {
+            queuedBackgroundUrls.delete(asset);
+            return startDownload(true);
+        }
 
-        inFlightPrefetches.set(asset, promise);
-        return promise;
+        if (queuedBackgroundUrls.has(asset)) {
+            return Promise.resolve(false);
+        }
+        queuedBackgroundUrls.add(asset);
+
+        return new Promise<boolean>(resolve => {
+            backgroundVideoQueue.push(async () => {
+                queuedBackgroundUrls.delete(asset);
+                if (verifiedAssetUrls.has(asset)) {
+                    resolve(true);
+                    return;
+                }
+                const ok = await startDownload(false);
+                resolve(ok);
+            });
+            processVideoQueue();
+        });
     });
     return Promise.all(fetches);
 }

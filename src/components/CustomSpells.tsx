@@ -2,6 +2,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import {
+    FaArrowDownAZ,
+    FaArrowDownWideShort,
+    FaArrowUpShortWide,
     FaArrowsRotate,
     FaCirclePlus,
     FaCopy,
@@ -9,6 +12,7 @@ import {
     FaFilm,
     FaMagnifyingGlass,
     FaPencil,
+    FaTag,
     FaTrash,
     FaUpload,
     FaWandMagicSparkles,
@@ -28,6 +32,18 @@ import {
     playClickSound,
     safeJsonParse
 } from "../utils";
+
+type CustomSortMode = "newest" | "oldest" | "name";
+
+const DEFAULT_CATEGORY_PRESETS = [
+    "武器攻擊",
+    "元素法術",
+    "治療增益",
+    "控制減益",
+    "光環結界",
+    "怪物特技",
+    "環境演出"
+];
 
 function getWorkshopModalSize(viewWidth: number, viewHeight: number): [number, number] {
     const width = Math.min(1220, Math.max(820, Math.floor(viewWidth * 0.92)));
@@ -64,14 +80,30 @@ export default function CustomSpells() {
     const obr = useOBR();
     const [customSpellIds, setCustomSpellIds] = useState<string[]>([]);
     const [searchKeyword, setSearchKeyword] = useState<string>("");
+    const [debouncedSearch, setDebouncedSearch] = useState<string>("");
+    const [categoryFilter, setCategoryFilter] = useState<string>("all");
+    const [sortMode, setSortMode] = useState<CustomSortMode>("newest");
     const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
     const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
     const [clearAllDialogOpen, setClearAllDialogOpen] = useState<boolean>(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const [categoryEditTarget, setCategoryEditTarget] = useState<{
+        id: string;
+        name: string;
+        category: string;
+    } | null>(null);
     const [statusNotice, setStatusNotice] = useState<string | null>(null);
     const [refreshTick, setRefreshTick] = useState<number>(0);
 
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+    // Debounce search input to keep scrolling and typing responsive
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            setDebouncedSearch(searchKeyword.trim().toLowerCase());
+        }, 120);
+        return () => window.clearTimeout(timer);
+    }, [searchKeyword]);
 
     const showNotice = useCallback((msg: string) => {
         setStatusNotice(msg);
@@ -218,11 +250,16 @@ export default function CustomSpells() {
             return;
         }
         const nextList = [...customSpellIds];
+        const baseNow = Date.now();
         let count = 0;
         for (const [id, spell] of Object.entries(spells)) {
             const cleanId = id.replace(/^\$\./, "").trim();
             if (!cleanId) continue;
-            localStorage.setItem(`${APP_KEY}/spells/${cleanId}`, JSON.stringify(spell));
+            const withTimestamp: Spell = {
+                ...spell,
+                createdAt: typeof spell.createdAt === "number" ? spell.createdAt : baseNow + count
+            };
+            localStorage.setItem(`${APP_KEY}/spells/${cleanId}`, JSON.stringify(withTimestamp));
             if (!nextList.includes(cleanId)) {
                 nextList.push(cleanId);
             }
@@ -230,6 +267,32 @@ export default function CustomSpells() {
         }
         await persistSpellList(nextList);
         showNotice(`已匯入 ${count} 項自訂法術並同步全房`);
+    };
+
+    const handleSaveQuickCategory = () => {
+        if (!categoryEditTarget) return;
+        playClickSound();
+        const storageKey = `${APP_KEY}/spells/${categoryEditTarget.id}`;
+        const raw = localStorage.getItem(storageKey);
+        const existing = safeJsonParse<Spell | null>(raw, null) || getSpell(`$.${categoryEditTarget.id}`, true);
+        if (!existing) {
+            setCategoryEditTarget(null);
+            return;
+        }
+
+        const trimmed = categoryEditTarget.category.trim();
+        const updated: Spell = { ...existing };
+        if (trimmed) {
+            updated.category = trimmed;
+        } else {
+            delete updated.category;
+        }
+
+        localStorage.setItem(storageKey, JSON.stringify(updated));
+        sendSpellsUpdate("all");
+        setRefreshTick(t => t + 1);
+        setCategoryEditTarget(null);
+        showNotice(trimmed ? `已歸類至「${trimmed}」` : "已改為未分類");
     };
 
     const handleCopySpellCode = (spellID: string) => {
@@ -244,25 +307,89 @@ export default function CustomSpells() {
         showNotice("已向全房玩家推送最新法術庫");
     };
 
-    // Build displayed custom spell rows
-    const resolvedSpells = useMemo(() => {
+    const handleCycleSortMode = () => {
+        playClickSound();
+        setSortMode(prev => (prev === "newest" ? "oldest" : prev === "oldest" ? "name" : "newest"));
+    };
+
+    const allResolvedCustomSpells = useMemo(() => {
         void refreshTick;
-        const kw = searchKeyword.trim().toLowerCase();
         return customSpellIds
-            .map(id => {
+            .map((id, orderIdx) => {
                 const spell = getSpell(`$.${id}`, true);
-                return spell ? { id, spell } : null;
+                if (!spell) return null;
+                const category = (spell.category || "").trim();
+                const sortTime = typeof spell.createdAt === "number" ? spell.createdAt : orderIdx;
+                return { id, spell, category, sortTime };
             })
-            .filter((entry): entry is { id: string; spell: Spell } => entry !== null)
-            .filter(({ id, spell }) => {
-                if (!kw) return true;
-                return (
-                    id.toLowerCase().includes(kw) ||
-                    (spell.name || "").toLowerCase().includes(kw)
-                );
-            })
-            .sort((a, b) => (a.spell.name || a.id).localeCompare(b.spell.name || b.id, "zh-Hant"));
-    }, [customSpellIds, searchKeyword, refreshTick]);
+            .filter(
+                (entry): entry is { id: string; spell: Spell; category: string; sortTime: number } =>
+                    entry !== null
+            );
+    }, [customSpellIds, refreshTick]);
+
+    const existingCategoryNames = useMemo(() => {
+        const set = new Set<string>();
+        for (const item of allResolvedCustomSpells) {
+            if (item.category) set.add(item.category);
+        }
+        return Array.from(set).sort((a, b) => a.localeCompare(b, "zh-Hant"));
+    }, [allResolvedCustomSpells]);
+
+    const categoryFilterOptions: StorySelectOption[] = useMemo(() => {
+        const hasUncategorized = allResolvedCustomSpells.some(item => !item.category);
+        const opts: StorySelectOption[] = [{ value: "all", label: "全部分類" }];
+        for (const cat of existingCategoryNames) {
+            opts.push({ value: cat, label: cat });
+        }
+        if (hasUncategorized) {
+            opts.push({ value: "__uncategorized__", label: "未分類" });
+        }
+        return opts;
+    }, [existingCategoryNames, allResolvedCustomSpells]);
+
+    // Reset filter if the active category no longer has any items
+    useEffect(() => {
+        if (
+            categoryFilter !== "all" &&
+            categoryFilter !== "__uncategorized__" &&
+            !existingCategoryNames.includes(categoryFilter)
+        ) {
+            setCategoryFilter("all");
+        }
+    }, [categoryFilter, existingCategoryNames]);
+
+    const resolvedSpells = useMemo(() => {
+        const filtered = allResolvedCustomSpells.filter(({ id, spell, category }) => {
+            if (categoryFilter === "__uncategorized__" && category !== "") return false;
+            if (
+                categoryFilter !== "all" &&
+                categoryFilter !== "__uncategorized__" &&
+                category !== categoryFilter
+            ) {
+                return false;
+            }
+            if (!debouncedSearch) return true;
+            return (
+                id.toLowerCase().includes(debouncedSearch) ||
+                (spell.name || "").toLowerCase().includes(debouncedSearch) ||
+                category.toLowerCase().includes(debouncedSearch)
+            );
+        });
+
+        return [...filtered].sort((a, b) => {
+            if (sortMode === "newest") {
+                if (b.sortTime !== a.sortTime) return b.sortTime - a.sortTime;
+            } else if (sortMode === "oldest") {
+                if (a.sortTime !== b.sortTime) return a.sortTime - b.sortTime;
+            }
+            return (a.spell.name || a.id).localeCompare(b.spell.name || b.id, "zh-Hant");
+        });
+    }, [allResolvedCustomSpells, categoryFilter, debouncedSearch, sortMode]);
+
+    const categoryPresetSuggestions = useMemo(() => {
+        return Array.from(new Set([...DEFAULT_CATEGORY_PRESETS, ...existingCategoryNames]));
+    }, [existingCategoryNames]);
 
     const templateOptions: StorySelectOption[] = useMemo(() => {
         const builtinOpts = spellIDs
@@ -276,8 +403,15 @@ export default function CustomSpells() {
         return builtinOpts;
     }, []);
 
+    const sortButtonTitle =
+        sortMode === "newest"
+            ? "目前排序：最新優先，點擊切換"
+            : sortMode === "oldest"
+            ? "目前排序：最舊優先，點擊切換"
+            : "目前排序：名稱順序，點擊切換";
+
     return (
-        <div className="flex flex-col gap-3 px-1 pb-6 text-white font-sans select-none">
+        <div className="flex flex-col gap-2.5 px-1 pb-6 text-white font-sans select-none">
             <input
                 ref={fileInputRef}
                 type="file"
@@ -319,7 +453,7 @@ export default function CustomSpells() {
                         type="text"
                         value={searchKeyword}
                         onChange={e => setSearchKeyword(e.target.value)}
-                        placeholder="搜尋法術名稱或代碼..."
+                        placeholder="搜尋法術名稱、分類或代碼..."
                         className="flex-1 min-w-0 bg-transparent text-xs font-bold text-white outline-none placeholder:text-gray-500"
                     />
                     {searchKeyword && (
@@ -387,6 +521,36 @@ export default function CustomSpells() {
                 </div>
             </div>
 
+            {/* Category Filter Dropdown & Icon-only Sort Toggle */}
+            {customSpellIds.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                    <div className="flex-1 min-w-0">
+                        <StorySelect
+                            value={categoryFilter}
+                            options={categoryFilterOptions}
+                            variant="subtle"
+                            onChange={setCategoryFilter}
+                        />
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleCycleSortMode}
+                        title={sortButtonTitle}
+                        className={`h-8 w-8 rounded-xl border flex items-center justify-center shrink-0 outline-none transition-colors ${
+                            sortMode === "newest"
+                                ? "bg-panel-active/20 border-panel-active/60 text-[#d8b4fe]"
+                                : sortMode === "oldest"
+                                ? "bg-sky-500/20 border-sky-400/50 text-sky-300"
+                                : "bg-panel-content border-panel-inactive text-gray-300 hover:text-white"
+                        }`}
+                    >
+                        {sortMode === "newest" && <FaArrowDownWideShort className="w-3.5 h-3.5" />}
+                        {sortMode === "oldest" && <FaArrowUpShortWide className="w-3.5 h-3.5" />}
+                        {sortMode === "name" && <FaArrowDownAZ className="w-3.5 h-3.5" />}
+                    </button>
+                </div>
+            )}
+
             {/* Flat Ledger List of Custom Spells */}
             {resolvedSpells.length === 0 ? (
                 <div className="py-10 px-4 rounded-2xl border border-dashed border-panel-inactive bg-panel-content/40 text-center flex flex-col items-center gap-2">
@@ -404,7 +568,7 @@ export default function CustomSpells() {
                 </div>
             ) : (
                 <div className="divide-y divide-white/10 border-t border-white/10">
-                    {resolvedSpells.map(({ id, spell }) => {
+                    {resolvedSpells.map(({ id, spell, category }) => {
                         const thumbUrl = resolveSpellThumbUrl(spell);
                         const layerCount = Array.isArray(spell.blueprints)
                             ? spell.blueprints.length
@@ -414,7 +578,7 @@ export default function CustomSpells() {
                         return (
                             <div
                                 key={id}
-                                className="flex items-center justify-between gap-2.5 py-2.5 px-1.5 hover:bg-white/5 transition-colors group"
+                                className="flex items-center justify-between gap-2 py-2.5 px-1.5 hover:bg-white/5 transition-colors group"
                             >
                                 <div
                                     onClick={() => openWorkshopModal(encodeURIComponent(`$.${id}`))}
@@ -424,6 +588,8 @@ export default function CustomSpells() {
                                         <img
                                             src={thumbUrl}
                                             alt=""
+                                            loading="lazy"
+                                            decoding="async"
                                             className="w-9 h-9 rounded-lg object-cover bg-black/40 border border-white/10 shrink-0"
                                         />
                                     ) : (
@@ -437,7 +603,14 @@ export default function CustomSpells() {
                                             <span className="text-sm font-bold text-white truncate">
                                                 {spell.name || id}
                                             </span>
-                                            <span className="text-[10px] font-bold text-[#d8b4fe] shrink-0">
+                                            {category && (
+                                                <span className="px-1.5 py-0.5 rounded bg-panel-active/20 border border-panel-active/40 text-[9.5px] font-bold text-[#d8b4fe] shrink-0">
+                                                    {category}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex items-center gap-1.5 mt-0.5">
+                                            <span className="text-[10px] font-bold text-gray-400 shrink-0">
                                                 {layerCount} 層
                                             </span>
                                             {hasExternal && (
@@ -445,14 +618,33 @@ export default function CustomSpells() {
                                                     外部
                                                 </span>
                                             )}
+                                            <span className="text-[10.5px] font-mono text-gray-500 truncate">
+                                                $.{id}
+                                            </span>
                                         </div>
-                                        <span className="block text-[11px] font-mono text-gray-400 truncate mt-0.5">
-                                            $.{id}
-                                        </span>
                                     </div>
                                 </div>
 
                                 <div className="flex items-center gap-0.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            playClickSound();
+                                            setCategoryEditTarget({
+                                                id,
+                                                name: spell.name || id,
+                                                category
+                                            });
+                                        }}
+                                        title="設定分類"
+                                        className={`p-1.5 rounded-lg hover:bg-white/10 outline-none transition-colors ${
+                                            category
+                                                ? "text-[#d8b4fe] hover:text-white"
+                                                : "text-gray-400 hover:text-white"
+                                        }`}
+                                    >
+                                        <FaTag className="w-3 h-3" />
+                                    </button>
                                     <button
                                         type="button"
                                         onClick={() => handleCopySpellCode(id)}
@@ -497,11 +689,106 @@ export default function CustomSpells() {
                 </div>
             )}
 
+            {/* Modal: Quick Category Assignment */}
+            {categoryEditTarget && (
+                <div
+                    onClick={() => setCategoryEditTarget(null)}
+                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4 animate-in fade-in duration-150"
+                >
+                    <div
+                        onClick={e => e.stopPropagation()}
+                        className="w-full max-w-[330px] rounded-2xl bg-panel-content border border-panel-inactive p-5 flex flex-col gap-3 shadow-2xl"
+                    >
+                        <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-sm font-black text-white truncate">
+                                分類設定：{categoryEditTarget.name}
+                            </h4>
+                            <button
+                                type="button"
+                                onClick={() => setCategoryEditTarget(null)}
+                                className="text-gray-400 hover:text-white outline-none shrink-0"
+                            >
+                                <FaXmark className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                            {categoryPresetSuggestions.map(cat => {
+                                const active = categoryEditTarget.category === cat;
+                                return (
+                                    <button
+                                        key={cat}
+                                        type="button"
+                                        onClick={() => {
+                                            playClickSound();
+                                            setCategoryEditTarget(prev =>
+                                                prev ? { ...prev, category: cat } : null
+                                            );
+                                        }}
+                                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border outline-none transition-colors ${
+                                            active
+                                                ? "bg-panel-active/25 border-panel-active text-white"
+                                                : "bg-panel-base border-white/10 text-gray-300 hover:text-white"
+                                        }`}
+                                    >
+                                        {cat}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <input
+                            autoFocus
+                            type="text"
+                            value={categoryEditTarget.category}
+                            onChange={e =>
+                                setCategoryEditTarget(prev =>
+                                    prev ? { ...prev, category: e.target.value } : null
+                                )
+                            }
+                            onKeyDown={e => e.key === "Enter" && handleSaveQuickCategory()}
+                            placeholder="輸入自訂分類名稱，留空為未分類"
+                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-panel-inactive/60 focus:border-panel-active"
+                        />
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-panel-base">
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    setCategoryEditTarget(prev =>
+                                        prev ? { ...prev, category: "" } : null
+                                    )
+                                }
+                                className="text-xs font-bold text-gray-400 hover:text-rose-300 outline-none"
+                            >
+                                清除分類
+                            </button>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setCategoryEditTarget(null)}
+                                    className="px-3.5 py-1.5 rounded-full text-xs font-bold text-gray-400 hover:text-white outline-none"
+                                >
+                                    取消
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleSaveQuickCategory}
+                                    className="px-5 py-1.5 rounded-full text-xs font-black bg-panel-active text-white outline-none"
+                                >
+                                    儲存
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* Modal: Copy Built-in Spell to Remix in Workshop */}
             {copyDialogOpen && (
                 <div
                     onClick={() => setCopyDialogOpen(false)}
-                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-150"
+                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4 animate-in fade-in duration-150"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
@@ -559,7 +846,7 @@ export default function CustomSpells() {
             {clearAllDialogOpen && (
                 <div
                     onClick={() => setClearAllDialogOpen(false)}
-                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-150"
+                    className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4 animate-in fade-in duration-150"
                 >
                     <div
                         onClick={e => e.stopPropagation()}

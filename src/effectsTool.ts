@@ -11,13 +11,16 @@ import OBR, { Image, Item, Vector2, buildImage, isImage } from "@owlbear-rodeo/s
 import { APP_KEY, ASSET_LOCATION } from "./config";
 import { destroySpell, doSpell, getSpell } from "./effects/spells";
 import {
+    broadcastPrewarmAssets,
     effectMetadataKey,
     getEffect,
     prefetchAssets,
     spellMetadataKey
 } from "./effects/effects";
+import { resolveSimpleValue } from "./effects/blueprint";
+import { Variables } from "./types/blueprint";
 import { MessageType } from "./types/messageListener";
-import { getItemSize } from "./utils";
+import { getItemSize, preloadSound, safeJsonParse } from "./utils";
 import { log_error } from "./logging";
 import { spellPopoverId } from "./views/SpellSelectionPopover";
 
@@ -64,13 +67,29 @@ function deactivateTool() {
         if (targets.length > 0) {
             OBR.scene.local.deleteItems(targets.map(item => item.id));
         }
-        OBR.player.setMetadata({
-            [playerSelectedTargetsMetadataKey]: targets.map(target => ({
-                item: target,
-                count: getTargetCount(target) ?? 1,
-                id: getTargetID(target) ?? 0
-            }))
-        });
+        const keepTargets = getSettingsValue(LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS);
+        if (keepTargets && targets.length > 0) {
+            // Store only minimal coordinates to keep player metadata lightweight
+            OBR.player
+                .setMetadata({
+                    [playerSelectedTargetsMetadataKey]: targets.map(target => ({
+                        item: {
+                            scale: target.scale,
+                            position: target.position,
+                            attachedTo: target.attachedTo
+                        },
+                        count: getTargetCount(target) ?? 1,
+                        id: getTargetID(target) ?? 0
+                    }))
+                })
+                .catch(() => {});
+        } else {
+            OBR.player
+                .setMetadata({
+                    [playerSelectedTargetsMetadataKey]: undefined
+                })
+                .catch(() => {});
+        }
     });
 }
 
@@ -140,40 +159,92 @@ async function removeTarget(target: Image, targets: Image[]) {
     OBR.scene.local.deleteItems([target.id]);
 }
 
-function collectSpellPrefetchUrls(blueprints: any[] | undefined, urls: Set<string>) {
+function buildSpellPrefetchVars(spell: any, spellName: string): Variables {
+    const vars: Variables = {};
+    if (Array.isArray(spell.parameters)) {
+        for (const p of spell.parameters) {
+            if (p && p.id && p.defaultValue !== undefined) {
+                vars[p.id] = p.defaultValue;
+            }
+        }
+    }
+    const saved = safeJsonParse<Record<string, unknown>>(
+        localStorage.getItem(`${APP_KEY}/spell-parameters/${spellName}`),
+        {}
+    );
+    return { ...vars, ...saved };
+}
+
+function collectSpellPrefetchAssets(
+    blueprints: any[] | undefined,
+    vars: Variables,
+    videoUrls: Set<string>,
+    soundUrls: Set<string>
+) {
     if (!Array.isArray(blueprints)) return;
     for (const bp of blueprints) {
         if (!bp) continue;
+        if (bp.sound !== undefined) {
+            const soundRes = resolveSimpleValue<string>(bp.sound, "sound", "string", vars);
+            if (!soundRes.error && soundRes.value && soundRes.value !== "none") {
+                soundUrls.add(soundRes.value);
+            }
+        }
+        if (Array.isArray(bp.sounds)) {
+            for (const track of bp.sounds) {
+                if (track && typeof track.url === "string" && track.url.trim() && track.url !== "none") {
+                    soundUrls.add(track.url.trim());
+                }
+            }
+        }
         if (bp.customAsset?.url && typeof bp.customAsset.url === "string") {
-            urls.add(bp.customAsset.url);
-        } else if (typeof bp.id === "string") {
-            const effect = getEffect(bp.id);
-            if (effect) {
-                for (const variant of Object.values(effect.variants)) {
-                    for (const name of variant.name) {
-                        urls.add(`${ASSET_LOCATION}/${effect.basename}_${name}.webm`);
+            videoUrls.add(bp.customAsset.url);
+        } else if (bp.id !== undefined) {
+            const idRes = resolveSimpleValue<string>(bp.id, "ID", "string", vars);
+            if (!idRes.error && idRes.value && idRes.value !== "none") {
+                const effect = getEffect(idRes.value);
+                if (effect) {
+                    for (const variant of Object.values(effect.variants)) {
+                        for (const name of variant.name) {
+                            videoUrls.add(`${ASSET_LOCATION}/${effect.basename}_${name}.webm`);
+                        }
                     }
                 }
             }
         }
         if (Array.isArray(bp.blueprints)) {
-            collectSpellPrefetchUrls(bp.blueprints, urls);
+            collectSpellPrefetchAssets(bp.blueprints, vars, videoUrls, soundUrls);
         }
     }
 }
 
 export function setSelectedSpell(spellName: string) {
-    OBR.player.setMetadata({ [toolMetadataSelectedSpell]: spellName });
-    OBR.tool.setMetadata(toolID, { [toolMetadataSelectedSpell]: spellName });
+    OBR.player.setMetadata({ [toolMetadataSelectedSpell]: spellName }).catch(() => {});
+    OBR.tool.setMetadata(toolID, { [toolMetadataSelectedSpell]: spellName }).catch(() => {});
 
     OBR.player.getRole().then(role => {
-        const spell = getSpell(spellName, role === "GM");
-        if (spell) {
-            const urls = new Set<string>();
-            collectSpellPrefetchUrls(spell.blueprints, urls);
-            if (urls.size > 0) {
-                prefetchAssets(Array.from(urls)).catch(e => log_error("Prefetch spell assets failed", e));
-            }
+        const isGM = role === "GM";
+        const spell = getSpell(spellName, isGM);
+        if (!spell) return;
+
+        const vars = buildSpellPrefetchVars(spell, spellName);
+        const videoUrls = new Set<string>();
+        const soundUrls = new Set<string>();
+        collectSpellPrefetchAssets(spell.blueprints, vars, videoUrls, soundUrls);
+        collectSpellPrefetchAssets(spell.onDestroyBlueprints, vars, videoUrls, soundUrls);
+
+        const videoList = Array.from(videoUrls);
+        const soundList = Array.from(soundUrls);
+
+        if (videoList.length > 0) {
+            prefetchAssets(videoList, false).catch(e => log_error("Prefetch spell assets failed", e));
+        }
+        for (const s of soundList) {
+            preloadSound(s, false).catch(() => {});
+        }
+        // Immediately notify remote players to prewarm while GM aims targets
+        if (isGM && (videoList.length > 0 || soundList.length > 0)) {
+            broadcastPrewarmAssets(videoList, soundList, "high", true).catch(() => {});
         }
     });
 }

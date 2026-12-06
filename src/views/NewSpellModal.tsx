@@ -31,6 +31,7 @@ import {
     FaRotateLeft,
     FaRotateRight,
     FaStop,
+    FaTag,
     FaTrash,
     FaVolumeHigh,
     FaWandMagicSparkles,
@@ -38,7 +39,7 @@ import {
 } from "react-icons/fa6";
 import { APP_KEY } from "../config";
 import { constants } from "../constants";
-import { ReplicationType, SpellInstance } from "../types/spells";
+import { ReplicationType, Spell, SpellInstance } from "../types/spells";
 import { EffectType, SoundTrackItem } from "../types/effects";
 import { useOBR } from "../react-obr/providers";
 import { getSpell, previewSpellOnMap, spellIDs, Target } from "../effects/spells";
@@ -122,7 +123,15 @@ const PRESET_QUICK_OPTIONS: StorySelectOption[] = [
     { value: "spinning_aura", label: "自轉護體法陣" },
     { value: "line_knockback", label: "蓄力沿線衝擊波" }
 ];
-
+const SPELL_CATEGORY_PRESETS = [
+    "武器攻擊",
+    "元素法術",
+    "治療增益",
+    "控制減益",
+    "光環結界",
+    "怪物特技",
+    "環境演出"
+];
 const PREVIEW_COLS = 10;
 const PREVIEW_ROWS = 6;
 
@@ -163,7 +172,50 @@ function sanitizeSpellId(raw: string): string {
         .replace(/[^a-z0-9_\-\u4e00-\u9fff]+/g, "_")
         .replace(/^_+|_+$/g, "");
 }
+// Resolve folder category for external effect assets from manifest metadata or URL path
+function resolveExternalAssetCategory(entry: ExternalAssetEntry): string {
+    const raw = (entry.category || "").trim();
+    if (raw && raw !== "外部特效") return raw;
+    try {
+        const cleanUrl = (entry.asset.url || "").split(/[?#]/)[0];
+        const marker = "/effects/";
+        const idx = cleanUrl.toLowerCase().indexOf(marker);
+        if (idx !== -1) {
+            const rel = cleanUrl.slice(idx + marker.length).split("/").filter(Boolean);
+            if (rel.length > 1) {
+                const top = decodeURIComponent(rel[0]);
+                const isRecolor = top.toLowerCase() === "recolor" || top === "多色";
+                if (isRecolor && rel.length > 2) {
+                    return decodeURIComponent(rel[1]);
+                }
+                if (!isRecolor && top !== "_recolor") {
+                    return top;
+                }
+            }
+        }
+    } catch {
+        // Ignore malformed URL encoding
+    }
+    return raw || "未分類";
+}
 
+// Resolve folder category for external sounds from the subfolder after /sounds/
+function resolveExternalSoundCategory(url: string): string {
+    try {
+        const cleanUrl = (url || "").split(/[?#]/)[0];
+        const marker = "/sounds/";
+        const idx = cleanUrl.toLowerCase().indexOf(marker);
+        if (idx !== -1) {
+            const rel = cleanUrl.slice(idx + marker.length).split("/").filter(Boolean);
+            if (rel.length > 1) {
+                return decodeURIComponent(rel[0]);
+            }
+        }
+    } catch {
+        // Ignore malformed URL encoding
+    }
+    return "未分類";
+}
 function getLayerSoundTracks(layer: WorkshopLayer): SoundTrackItem[] {
     if (Array.isArray(layer.sounds) && layer.sounds.length > 0) {
         return layer.sounds.filter(s => s && typeof s.url === "string" && s.url.trim() !== "");
@@ -235,6 +287,9 @@ export default function NewSpellModal() {
     // Spell metadata
     const [spellName, setSpellName] = useState<string>("");
     const [spellID, setSpellID] = useState<string>("");
+    const [spellCategory, setSpellCategory] = useState<string>("");
+    const [spellCreatedAt, setSpellCreatedAt] = useState<number | undefined>(undefined);
+    const [categoryModalOpen, setCategoryModalOpen] = useState<boolean>(false);
     const [showIdEditor, setShowIdEditor] = useState<boolean>(false);
     const [thumbnail, setThumbnail] = useState<string | undefined>(undefined);
     const [thumbPickerOpen, setThumbPickerOpen] = useState<boolean>(false);
@@ -257,7 +312,16 @@ export default function NewSpellModal() {
     const [externalSubTab, setExternalSubTab] = useState<"effects" | "sounds">("effects");
     const [libTypeFilter, setLibTypeFilter] = useState<"all" | EffectType>("all");
     const [elementFilter, setElementFilter] = useState<string>("all");
+    const [externalCategoryFilter, setExternalCategoryFilter] = useState<string>("all");
     const [libSearch, setLibSearch] = useState<string>("");
+    const [debouncedLibSearch, setDebouncedLibSearch] = useState<string>("");
+
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            setDebouncedLibSearch(libSearch.trim().toLowerCase());
+        }, 120);
+        return () => window.clearTimeout(timer);
+    }, [libSearch]);
     const [externalAssets, setExternalAssets] = useState<ExternalAssetEntry[]>(() => loadExternalAssets());
     const [externalSounds, setExternalSounds] = useState<ExternalSoundEntry[]>(() => loadExternalSounds());
     const [snippets, setSnippets] = useState<WorkshopSnippet[]>(() => loadWorkshopSnippets());
@@ -378,6 +442,8 @@ export default function NewSpellModal() {
         const cleanId = decoded.startsWith("$.") ? decoded.slice(2) : `${decoded}_custom`;
         setSpellName(loaded.name || cleanId);
         setSpellID(cleanId);
+        setSpellCategory(loaded.category || "");
+        setSpellCreatedAt(decoded.startsWith("$.") ? loaded.createdAt : undefined);
         setThumbnail(loaded.thumbnail);
         setReplicate(loaded.replicate || "first_to_all");
         setCopyDelay(loaded.copy ?? 150);
@@ -1236,7 +1302,18 @@ export default function NewSpellModal() {
             groups
         });
 
-        localStorage.setItem(`${APP_KEY}/spells/${finalId}`, JSON.stringify(compiled));
+        const existingRaw = localStorage.getItem(`${APP_KEY}/spells/${finalId}`);
+        const existingParsed = safeJsonParse<Spell | null>(existingRaw, null);
+        const finalCreatedAt = spellCreatedAt ?? existingParsed?.createdAt ?? Date.now();
+        const trimmedCategory = spellCategory.trim();
+        const compiledWithMeta: Spell = {
+            ...compiled,
+            ...(trimmedCategory ? { category: trimmedCategory } : {}),
+            createdAt: finalCreatedAt
+        };
+        setSpellCreatedAt(finalCreatedAt);
+
+        localStorage.setItem(`${APP_KEY}/spells/${finalId}`, JSON.stringify(compiledWithMeta));
         const localList = safeJsonParse<string[]>(
             localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
             []
@@ -1339,7 +1416,7 @@ export default function NewSpellModal() {
 
     // Filter collapsed built-in families by geometry type, element tag, and keyword
     const filteredBuiltinFamilies = useMemo(() => {
-        const kw = libSearch.trim().toLowerCase();
+        const kw = debouncedLibSearch;
         return builtinFamilies.filter(family => {
             if (libTypeFilter !== "all" && family.type !== libTypeFilter) return false;
             if (elementFilter !== "all" && !family.elementTags.includes(elementFilter)) return false;
@@ -1356,17 +1433,58 @@ export default function NewSpellModal() {
                 )
             );
         });
-    }, [builtinFamilies, libSearch, libTypeFilter, elementFilter]);
+    }, [builtinFamilies, debouncedLibSearch, libTypeFilter, elementFilter]);
+
+    // Collect folder categories for external effects and sounds
+    const externalEffectCategories = useMemo(() => {
+        const set = new Set<string>();
+        for (const item of externalAssets) {
+            set.add(resolveExternalAssetCategory(item));
+        }
+        const trailing = new Set(["外部特效", "手動網址", "OBR 圖庫", "已自訂", "未分類"]);
+        return Array.from(set).sort((a, b) => {
+            const aTail = trailing.has(a);
+            const bTail = trailing.has(b);
+            if (aTail !== bTail) return aTail ? 1 : -1;
+            return a.localeCompare(b, "zh-Hant");
+        });
+    }, [externalAssets]);
+
+    const externalSoundCategories = useMemo(() => {
+        const set = new Set<string>();
+        for (const s of externalSounds) {
+            set.add(resolveExternalSoundCategory(s.url));
+        }
+        return Array.from(set).sort((a, b) => {
+            if (a === "未分類") return 1;
+            if (b === "未分類") return -1;
+            return a.localeCompare(b, "zh-Hant");
+        });
+    }, [externalSounds]);
+
+    const activeExternalCategories =
+        externalSubTab === "effects" ? externalEffectCategories : externalSoundCategories;
+
+    useEffect(() => {
+        if (
+            externalCategoryFilter !== "all" &&
+            !activeExternalCategories.includes(externalCategoryFilter)
+        ) {
+            setExternalCategoryFilter("all");
+        }
+    }, [externalCategoryFilter, activeExternalCategories]);
 
     // Collapse multi-color external manifest assets into one primary row per colorGroup
     const filteredExternalRows = useMemo(() => {
-        const kw = libSearch.trim().toLowerCase();
+        const kw = debouncedLibSearch;
         const matching = externalAssets.filter(item => {
+            const cat = resolveExternalAssetCategory(item);
             if (libTypeFilter !== "all" && item.asset.effectType !== libTypeFilter) return false;
+            if (externalCategoryFilter !== "all" && cat !== externalCategoryFilter) return false;
             if (!kw) return true;
             return (
                 item.name.toLowerCase().includes(kw) ||
-                item.category.toLowerCase().includes(kw) ||
+                cat.toLowerCase().includes(kw) ||
                 item.asset.url.toLowerCase().includes(kw)
             );
         });
@@ -1392,16 +1510,34 @@ export default function NewSpellModal() {
         }
 
         return rows;
-    }, [externalAssets, libSearch, libTypeFilter]);
+    }, [externalAssets, debouncedLibSearch, libTypeFilter, externalCategoryFilter]);
 
     const filteredExternalSounds = useMemo(() => {
-        const kw = libSearch.trim().toLowerCase();
-        if (!kw) return externalSounds;
-        return externalSounds.filter(
-            s => s.name.toLowerCase().includes(kw) || s.url.toLowerCase().includes(kw)
-        );
-    }, [externalSounds, libSearch]);
+        const kw = debouncedLibSearch;
+        return externalSounds.filter(s => {
+            const cat = resolveExternalSoundCategory(s.url);
+            if (externalCategoryFilter !== "all" && cat !== externalCategoryFilter) return false;
+            if (!kw) return true;
+            return (
+                s.name.toLowerCase().includes(kw) ||
+                cat.toLowerCase().includes(kw) ||
+                s.url.toLowerCase().includes(kw)
+            );
+        });
+    }, [externalSounds, debouncedLibSearch, externalCategoryFilter]);
 
+    const categoryPickerSuggestions = useMemo(() => {
+        const savedIds = safeJsonParse<string[]>(
+            localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
+            []
+        );
+        const found = new Set<string>(SPELL_CATEGORY_PRESETS);
+        for (const id of savedIds) {
+            const sp = getSpell(`$.${id}`, true);
+            if (sp?.category?.trim()) found.add(sp.category.trim());
+        }
+        return Array.from(found);
+    }, [categoryModalOpen]);
     const templateSpellOptions: VisualSpellOption[] = useMemo(() => {
         const localIds = safeJsonParse<string[]>(
             localStorage.getItem(constants.SPELL_LIST_METADATA_KEY),
@@ -1726,7 +1862,22 @@ export default function NewSpellModal() {
                         placeholder="輸入法術名稱"
                         className="w-32 sm:w-40 bg-panel-base text-white text-xs sm:text-sm font-black rounded-lg px-2.5 py-1.5 outline-none border border-panel-inactive/70 focus:border-panel-active"
                     />
-
+                    <button
+                        type="button"
+                        onClick={() => {
+                            playClickSound();
+                            setCategoryModalOpen(true);
+                        }}
+                        title="設定法術分類"
+                        className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-bold border outline-none shrink-0 transition-colors max-w-[96px] ${
+                            spellCategory.trim()
+                                ? "bg-panel-active/20 border-panel-active/60 text-[#d8b4fe]"
+                                : "bg-panel-base border-panel-inactive/70 text-gray-400 hover:text-white"
+                        }`}
+                    >
+                        <FaTag className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">{spellCategory.trim() || "分類"}</span>
+                    </button>
                     {showIdEditor && (
                         <input
                             type="text"
@@ -1927,7 +2078,11 @@ export default function NewSpellModal() {
                             <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-panel-content/80">
                                 <button
                                     type="button"
-                                    onClick={() => setExternalSubTab("effects")}
+                                    onClick={() => {
+                                        playClickSound();
+                                        setExternalSubTab("effects");
+                                        setExternalCategoryFilter("all");
+                                    }}
                                     className={`py-1 rounded text-[10px] font-bold outline-none ${
                                         externalSubTab === "effects"
                                             ? "bg-sky-500/30 text-sky-200"
@@ -1938,7 +2093,11 @@ export default function NewSpellModal() {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setExternalSubTab("sounds")}
+                                    onClick={() => {
+                                        playClickSound();
+                                        setExternalSubTab("sounds");
+                                        setExternalCategoryFilter("all");
+                                    }}
                                     className={`py-1 rounded text-[10px] font-bold outline-none ${
                                         externalSubTab === "sounds"
                                             ? "bg-amber-500/30 text-amber-200"
@@ -2005,7 +2164,6 @@ export default function NewSpellModal() {
                                     ))}
                                 </div>
                             )}
-
                             {/* Element Tag Filter Pills for Built-in Effects */}
                             {libTab === "builtin" && (
                                 <div className="flex flex-wrap gap-1 pt-0.5">
@@ -2024,6 +2182,43 @@ export default function NewSpellModal() {
                                             }`}
                                         >
                                             {tag.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+
+                            {/* Folder Category Filter Pills for External Effects and Sounds */}
+                            {libTab === "external" && activeExternalCategories.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            playClickSound();
+                                            setExternalCategoryFilter("all");
+                                        }}
+                                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold transition-colors outline-none ${
+                                            externalCategoryFilter === "all"
+                                                ? "bg-sky-500/25 text-sky-200 border border-sky-400/40"
+                                                : "bg-panel-content/70 text-gray-400 hover:text-white border border-transparent"
+                                        }`}
+                                    >
+                                        全部
+                                    </button>
+                                    {activeExternalCategories.map(cat => (
+                                        <button
+                                            key={cat}
+                                            type="button"
+                                            onClick={() => {
+                                                playClickSound();
+                                                setExternalCategoryFilter(cat);
+                                            }}
+                                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold transition-colors outline-none ${
+                                                externalCategoryFilter === cat
+                                                    ? "bg-sky-500/25 text-sky-200 border border-sky-400/40"
+                                                    : "bg-panel-content/70 text-gray-400 hover:text-white border border-transparent"
+                                            }`}
+                                        >
+                                            {cat}
                                         </button>
                                     ))}
                                 </div>
@@ -2058,6 +2253,7 @@ export default function NewSpellModal() {
                                                         src={family.thumbnailUrl}
                                                         alt=""
                                                         loading="lazy"
+                                                        decoding="async"
                                                         className="w-8 h-8 rounded-lg object-cover bg-black/40 border border-white/10 shrink-0"
                                                     />
                                                 ) : (
@@ -2138,6 +2334,8 @@ export default function NewSpellModal() {
                                                         <img
                                                             src={entry.asset.url}
                                                             alt=""
+                                                            loading="lazy"
+                                                            decoding="async"
                                                             className="w-full h-full object-cover"
                                                         />
                                                     )}
@@ -2150,7 +2348,7 @@ export default function NewSpellModal() {
                                                         <span className="text-amber-300 font-bold">
                                                             {getEffectTypeLabel(entry.asset.effectType)}
                                                         </span>
-                                                        <span>・{entry.category}</span>
+                                                        <span>・{resolveExternalAssetCategory(entry)}</span>
                                                     </div>
                                                     {swatches.length > 1 && (
                                                         <div className="flex items-center gap-1 mt-1">
@@ -2233,8 +2431,15 @@ export default function NewSpellModal() {
                                                 <div className="text-xs font-bold text-gray-100 truncate">
                                                     {sound.name}
                                                 </div>
-                                                <div className="text-[10px] font-mono text-gray-400 truncate">
-                                                    {sound.url.split("/").pop()}
+                                                <div className="text-[10px] text-gray-400 truncate">
+                                                    {resolveExternalSoundCategory(sound.url) !== "未分類" && (
+                                                        <span className="text-amber-300 font-bold">
+                                                            {resolveExternalSoundCategory(sound.url)}・
+                                                        </span>
+                                                    )}
+                                                    <span className="font-mono">
+                                                        {decodeURIComponent(sound.url.split("/").pop() || "")}
+                                                    </span>
                                                 </div>
                                             </div>
                                         </div>
@@ -3315,6 +3520,85 @@ export default function NewSpellModal() {
                                 className="px-5 py-1.5 rounded-full text-xs font-black bg-panel-active text-white outline-none disabled:opacity-45"
                             >
                                 {manifestLoading ? "同步中..." : "立即同步"}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {/* Modal: Spell Category Picker */}
+            {categoryModalOpen && (
+                <div
+                    onClick={() => setCategoryModalOpen(false)}
+                    className="fixed inset-0 z-[360] flex items-center justify-center bg-black/75 p-4"
+                >
+                    <div
+                        onClick={e => e.stopPropagation()}
+                        className="w-full max-w-[340px] rounded-2xl bg-panel-content border border-panel-inactive p-5 flex flex-col gap-3 shadow-2xl"
+                    >
+                        <div className="flex items-center justify-between">
+                            <h3 className="text-sm font-black text-white">設定法術分類</h3>
+                            <button
+                                type="button"
+                                onClick={() => setCategoryModalOpen(false)}
+                                className="text-gray-400 hover:text-white outline-none"
+                            >
+                                <FaXmark className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                            {categoryPickerSuggestions.map(cat => {
+                                const active = spellCategory === cat;
+                                return (
+                                    <button
+                                        key={cat}
+                                        type="button"
+                                        onClick={() => {
+                                            playClickSound();
+                                            setSpellCategory(cat);
+                                        }}
+                                        className={`px-2.5 py-1 rounded-full text-xs font-bold border outline-none transition-colors ${
+                                            active
+                                                ? "bg-panel-active/25 border-panel-active text-white"
+                                                : "bg-panel-base border-white/10 text-gray-300 hover:text-white"
+                                        }`}
+                                    >
+                                        {cat}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <input
+                            autoFocus
+                            type="text"
+                            value={spellCategory}
+                            onChange={e => setSpellCategory(e.target.value)}
+                            onKeyDown={e => e.key === "Enter" && setCategoryModalOpen(false)}
+                            placeholder="輸入自訂分類，留空為未分類"
+                            className="w-full bg-panel-base text-white text-xs font-bold rounded-xl p-2.5 outline-none border border-panel-inactive/60 focus:border-panel-active"
+                        />
+
+                        <div className="flex items-center justify-between pt-2 border-t border-panel-base">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    playClickSound();
+                                    setSpellCategory("");
+                                }}
+                                className="text-xs font-bold text-gray-400 hover:text-rose-300 outline-none"
+                            >
+                                清除分類
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    playClickSound();
+                                    setCategoryModalOpen(false);
+                                }}
+                                className="px-5 py-1.5 rounded-full text-xs font-black bg-panel-active text-white outline-none"
+                            >
+                                確定
                             </button>
                         </div>
                     </div>
