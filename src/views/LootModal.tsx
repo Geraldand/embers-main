@@ -42,7 +42,7 @@ import {
     LOOT_PIN_COLORS,
     LOOT_PIN_REVEAL_RADII
 } from "../components/StoryManager/constants";
-import { compressImageFile } from "../components/StoryManager/ShopTab";
+import { compressImageFile, compressImageUnderLimit } from "../components/StoryManager/ShopTab";
 import {
     pickLootScenarioSentence,
     ACTIVE_LOOT_STORAGE_KEY,
@@ -57,6 +57,11 @@ import {
 } from "../components/StoryManager/ImageCropper";
 import { StorySelect, StorySelectOption } from "../components/StoryManager/StoryDropdown";
 import LootMapCanvas, { LootPinIcon } from "../components/StoryManager/LootMapCanvas";
+import {
+    ItemRichTextRenderer,
+    ItemRichTextEditor,
+    stripRichTextFormatting
+} from "../components/StoryManager/ItemRichText";
 import { downloadFileFromString } from "../utils";
 
 const SHOP_EVENT_CHANNEL = "com.yourname.character-sheet-extension/shop-events";
@@ -508,6 +513,7 @@ export default function LootModal() {
     const [editingItem, setEditingItem] = useState<LootItem | null>(null);
     const [formItem, setFormItem] = useState<Partial<LootItem>>({});
     const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
+    const [pendingImportItems, setPendingImportItems] = useState<LootItem[] | null>(null);
 
     const itemImageInputRef = useRef<HTMLInputElement | null>(null);
     const importItemsInputRef = useRef<HTMLInputElement | null>(null);
@@ -981,23 +987,42 @@ export default function LootModal() {
             const receiver = items.find(i => i.id === giftRecipientId);
             if (!sender || !receiver) return;
 
+            // Write full objects only to individual sharded keys and lightweight id stubs to INV_ID
+            const writeCompactInventory = (tok: any, list: any[]) => {
+                const validIds = new Set(list.map(entry => entry.id));
+                for (const key of Object.keys(tok.metadata)) {
+                    if (key.startsWith(`${INV_ID}_`)) {
+                        const idPart = key.slice(INV_ID.length + 1);
+                        if (!validIds.has(idPart)) {
+                            delete tok.metadata[key];
+                        }
+                    }
+                }
+                for (const entry of list) {
+                    tok.metadata[`${INV_ID}_${entry.id}`] = entry;
+                }
+                tok.metadata[INV_ID] = list.map(entry => ({ id: entry.id }));
+                const legacyMeta = tok.metadata[META_ID] as Record<string, any> | undefined;
+                if (legacyMeta && legacyMeta.inventory) {
+                    const nextLegacy = { ...legacyMeta };
+                    delete nextLegacy.inventory;
+                    tok.metadata[META_ID] = nextLegacy;
+                }
+            };
+
             const sInv = readTokenInventory(sender);
             const nextSInv: any[] = [];
             for (const entry of sInv) {
                 if (entry.id === giftItemTarget.id) {
                     const rem = entry.quantity - qty;
                     if (rem > 0) {
-                        const updated = { ...entry, quantity: rem };
-                        nextSInv.push(updated);
-                        sender.metadata[`${INV_ID}_${entry.id}`] = updated;
-                    } else {
-                        delete sender.metadata[`${INV_ID}_${entry.id}`];
+                        nextSInv.push({ ...entry, quantity: rem });
                     }
                 } else {
                     nextSInv.push(entry);
                 }
             }
-            sender.metadata[INV_ID] = nextSInv;
+            writeCompactInventory(sender, nextSInv);
 
             const rInv = readTokenInventory(receiver);
             const existingIdx = rInv.findIndex(
@@ -1006,24 +1031,20 @@ export default function LootModal() {
                     Number(i.cost || 0) === Number(giftItemTarget.cost || 0)
             );
             if (existingIdx !== -1) {
-                const updated = {
+                rInv[existingIdx] = {
                     ...rInv[existingIdx],
                     quantity: rInv[existingIdx].quantity + qty,
                     addedAt: giftedTimestamp
                 };
-                rInv[existingIdx] = updated;
-                receiver.metadata[`${INV_ID}_${updated.id}`] = updated;
             } else {
-                const newEntry = {
+                rInv.push({
                     ...giftItemTarget,
                     id: Date.now().toString(36) + Math.random().toString(36).substring(2, 6),
                     quantity: qty,
                     addedAt: giftedTimestamp
-                };
-                rInv.push(newEntry);
-                receiver.metadata[`${INV_ID}_${newEntry.id}`] = newEntry;
+                });
             }
-            receiver.metadata[INV_ID] = rInv;
+            writeCompactInventory(receiver, rInv);
         });
 
         const summary = `${giftItemTarget.name} x${qty}`;
@@ -1413,6 +1434,62 @@ export default function LootModal() {
         downloadFileFromString(JSON.stringify(source.items || [], null, 2), `${source.name}_戰利品.json`);
     };
 
+    const applyLootItemsImport = (
+        imported: LootItem[],
+        mode: "replace_all" | "replace_scope" | "append"
+    ) => {
+        if (!source) return;
+        playClickSound();
+
+        const targetPin =
+            selectedPinId && selectedPinId !== "__UNASSIGNED__"
+                ? selectedPinId
+                : undefined;
+
+        let nextItems: LootItem[];
+        let noticeText = "";
+
+        if (mode === "replace_all") {
+            nextItems = imported;
+            noticeText = `已覆蓋全區戰利品，共 ${imported.length} 件`;
+        } else if (mode === "replace_scope" && selectedPinId) {
+            if (selectedPinId === "__UNASSIGNED__") {
+                const preserved = source.items.filter(i => Boolean(i.pinId));
+                const scopedIncoming = imported.map(i => ({ ...i, pinId: undefined }));
+                nextItems = [...preserved, ...scopedIncoming];
+                noticeText = `已覆蓋「一般發現物」，共 ${scopedIncoming.length} 件`;
+            } else {
+                const preserved = source.items.filter(i => i.pinId !== selectedPinId);
+                const scopedIncoming = imported.map(i => ({ ...i, pinId: selectedPinId }));
+                const pinName = (source.mapPins || []).find(p => p.id === selectedPinId)?.name || "目前探索點";
+                nextItems = [...preserved, ...scopedIncoming];
+                noticeText = `已覆蓋「${pinName}」，共 ${scopedIncoming.length} 件`;
+            }
+        } else {
+            const existingIds = new Set(source.items.map(i => i.id));
+            const appended = imported.map(i => {
+                let nextId = i.id;
+                while (existingIds.has(nextId)) {
+                    nextId = Date.now().toString(36) + Math.random().toString(36).substring(2, 7);
+                }
+                existingIds.add(nextId);
+                return {
+                    ...i,
+                    id: nextId,
+                    pinId: i.pinId || targetPin
+                };
+            });
+            nextItems = [...source.items, ...appended];
+            noticeText = `已附加 ${appended.length} 件戰利品`;
+        }
+
+        saveLoots(
+            loots.map(s => (s.id === source.id ? { ...s, items: nextItems } : s))
+        );
+        pushTradeNotice(noticeText);
+        setPendingImportItems(null);
+    };
+
     const handleImportRegionItems = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file || !source) return;
@@ -1420,34 +1497,54 @@ export default function LootModal() {
         reader.onload = (event) => {
             try {
                 const json = JSON.parse(event.target?.result as string);
-                if (Array.isArray(json)) {
-                    const targetPin =
-                        selectedPinId && selectedPinId !== "__UNASSIGNED__"
-                            ? selectedPinId
-                            : undefined;
-                    const imported: LootItem[] = json.map((raw: any) => ({
-                        id: Date.now().toString(36) + Math.random().toString(36).substring(2, 7),
-                        name: raw.name || "未命名戰利品",
-                        description: raw.description || "",
-                        imageUrl: raw.imageUrl || "",
-                        imageCrop: raw.imageCrop || { ...DEFAULT_IMAGE_CROP },
-                        pinId: raw.pinId || targetPin,
-                        subCategory: raw.subCategory || "",
-                        weight: Number(raw.weight) || 0,
-                        cost: Number(raw.cost) || 0,
-                        rarity: raw.rarity || "none",
-                        category: raw.category || "backpack",
-                        quantity: Number(raw.quantity) ?? 1,
-                        isInfinite: Boolean(raw.isInfinite),
-                        isRevealed: Boolean(raw.isRevealed),
-                        isCurrency: Boolean(raw.isCurrency)
-                    }));
-                    saveLoots(
-                        loots.map(s =>
-                            s.id === source.id ? { ...s, items: [...s.items, ...imported] } : s
-                        )
-                    );
-                    pushTradeNotice(`已匯入 ${imported.length} 件戰利品`);
+                const rawList: any[] | null = Array.isArray(json)
+                    ? json
+                    : json && typeof json === "object" && Array.isArray(json.items)
+                    ? json.items
+                    : null;
+
+                if (!rawList) {
+                    pushTradeNotice("找不到有效的戰利品陣列格式");
+                    return;
+                }
+
+                // Ensure every imported item has a unique ID
+                const usedIds = new Set<string>();
+                const imported: LootItem[] = rawList
+                    .filter((raw: any) => raw && typeof raw === "object")
+                    .map((raw: any) => {
+                        let nextId =
+                            typeof raw.id === "string" && raw.id.trim() && !usedIds.has(raw.id)
+                                ? raw.id.trim()
+                                : Date.now().toString(36) + Math.random().toString(36).substring(2, 7);
+                        while (usedIds.has(nextId)) {
+                            nextId = Date.now().toString(36) + Math.random().toString(36).substring(2, 7);
+                        }
+                        usedIds.add(nextId);
+
+                        return {
+                            id: nextId,
+                            name: raw.name || "未命名戰利品",
+                            description: raw.description || "",
+                            imageUrl: raw.imageUrl || "",
+                            imageCrop: raw.imageCrop || { ...DEFAULT_IMAGE_CROP },
+                            pinId: raw.pinId || undefined,
+                            subCategory: raw.subCategory || "",
+                            weight: Number(raw.weight) || 0,
+                            cost: Number(raw.cost) || 0,
+                            rarity: raw.rarity || "none",
+                            category: raw.category || "backpack",
+                            quantity: Number(raw.quantity) ?? 1,
+                            isInfinite: Boolean(raw.isInfinite),
+                            isRevealed: Boolean(raw.isRevealed),
+                            isCurrency: Boolean(raw.isCurrency)
+                        };
+                    });
+
+                if (source.items.length === 0) {
+                    applyLootItemsImport(imported, selectedPinId ? "append" : "replace_all");
+                } else {
+                    setPendingImportItems(imported);
                 }
             } catch (err) {
                 pushTradeNotice("匯入失敗");
@@ -1476,7 +1573,7 @@ export default function LootModal() {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-            const compressed = await compressImageFile(file, 520, 0.78);
+            const compressed = await compressImageUnderLimit(file, 10000, 420);
             setFormItem(prev => ({
                 ...prev,
                 imageUrl: compressed,
@@ -2159,7 +2256,7 @@ export default function LootModal() {
                                                 </div>
                                                 {item.description && (
                                                     <p className="text-xs opacity-65 line-clamp-1 mt-0.5">
-                                                        {item.description}
+                                                        {stripRichTextFormatting(item.description)}
                                                     </p>
                                                 )}
                                             </div>
@@ -3171,8 +3268,11 @@ export default function LootModal() {
                                 )}
                             </div>
 
-                            <div className="text-sm leading-relaxed whitespace-pre-wrap break-words opacity-95 font-serif">
-                                {inspectingItem.item.description || "無詳細說明。"}
+                            <div className="opacity-95">
+                                <ItemRichTextRenderer
+                                    content={inspectingItem.item.description}
+                                    emptyText="無詳細說明。"
+                                />
                             </div>
                         </div>
                     </div>
@@ -3292,11 +3392,10 @@ export default function LootModal() {
                                         />
                                     </div>
 
-                                    <textarea
+                                    <ItemRichTextEditor
                                         value={formItem.description || ""}
-                                        onChange={(e) => setFormItem({ ...formItem, description: e.target.value })}
-                                        placeholder="物品描述..."
-                                        className="w-full h-20 bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none resize-none overflow-y-auto editor-scrollbar border border-transparent focus:border-panel-active leading-relaxed"
+                                        onChange={(val) => setFormItem({ ...formItem, description: val })}
+                                        placeholder="輸入戰利品描述與效果..."
                                     />
 
                                     <div className="grid grid-cols-3 gap-1.5">
@@ -3403,6 +3502,68 @@ export default function LootModal() {
                                 className="px-5 py-1.5 rounded-full text-xs font-bold bg-panel-active text-white outline-none disabled:opacity-50"
                             >
                                 儲存
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Import Mode Confirmation Modal */}
+            {isGM && pendingImportItems && (
+                <div
+                    onClick={() => setPendingImportItems(null)}
+                    className="fixed inset-0 z-[280] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-[360px] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl gap-3 animate-in zoom-in-95 duration-150"
+                    >
+                        <div className="flex items-center justify-between">
+                            <h3 className="font-bold text-base">選擇戰利品匯入方式</h3>
+                            <button
+                                type="button"
+                                onClick={() => setPendingImportItems(null)}
+                                className="text-gray-400 hover:text-white outline-none"
+                            >
+                                <FaXmark className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <p className="text-xs text-gray-300 leading-relaxed">
+                            即將匯入 <span className="text-amber-300 font-black">{pendingImportItems.length}</span> 件戰利品至「{source.name}」，目前全區已有{" "}
+                            <span className="text-white font-black">{source.items.length}</span> 件戰利品。
+                        </p>
+
+                        <div className="flex flex-col gap-2 mt-1">
+                            <button
+                                type="button"
+                                onClick={() => applyLootItemsImport(pendingImportItems, "replace_all")}
+                                className="w-full py-2.5 px-3 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-500 text-white transition-colors outline-none"
+                            >
+                                清空全區並全部覆蓋
+                            </button>
+                            {selectedPinId && (
+                                <button
+                                    type="button"
+                                    onClick={() => applyLootItemsImport(pendingImportItems, "replace_scope")}
+                                    className="w-full py-2.5 px-3 rounded-xl text-xs font-black bg-amber-600 hover:bg-amber-500 text-white transition-colors outline-none"
+                                >
+                                    僅覆蓋「{activePinObj ? activePinObj.name : "一般發現物"}」
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => applyLootItemsImport(pendingImportItems, "append")}
+                                className="w-full py-2.5 px-3 rounded-xl text-xs font-black bg-panel-active hover:brightness-110 text-white transition-all outline-none"
+                            >
+                                保留原有戰利品並附加匯入
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setPendingImportItems(null)}
+                                className="w-full py-2 rounded-xl text-xs font-bold text-gray-400 hover:text-white outline-none"
+                            >
+                                取消
                             </button>
                         </div>
                     </div>

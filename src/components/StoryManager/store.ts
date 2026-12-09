@@ -1,9 +1,16 @@
 // src/components/StoryManager/store.ts
+// src/components/StoryManager/store.ts
 import OBR from "@owlbear-rodeo/sdk";
 import { useState, useEffect } from "react";
 import LZString from "lz-string";
 import { Quest, QuestCategory, Recap, Shop, LootSource, LegacyItem, LogEntry, KeywordItem } from "./types";
-
+import {
+    idbGet,
+    idbSet,
+    loadWithLegacyMigration,
+    notifyStoryIdbChanged,
+    subscribeStoryIdbChanges
+} from "./storyIdb";
 const GM_STORAGE_KEY = "eu.armindo.embers/story-data";
 const PLAYER_STORAGE_KEY = "eu.armindo.embers/story-data-player";
 const TX_LOCK_KEY = "eu.armindo.embers/story-last-tx";
@@ -91,32 +98,60 @@ class StoryStore {
     private publishTimer: number | null = null;
     private syncCheckTimer: number | null = null;
     private txQueue: Promise<void> = Promise.resolve();
+    private persistQueue: Promise<void> = Promise.resolve();
+    private unsubIdbSync: (() => void) | null = null;
 
-    // Reload latest GM state from localStorage to keep multiple tabs synchronized
-    private reloadGMDataFromStorage = () => {
-        if (!this.isGM) return;
-        const saved = localStorage.getItem(`${GM_STORAGE_KEY}/${OBR.room.id}`);
-        if (!saved) return;
-        try {
-            const parsed = JSON.parse(saved);
-            this.data = { ...defaultData, ...parsed };
-            if (!this.data.questCategories || this.data.questCategories.length === 0) {
-                this.data.questCategories = defaultData.questCategories;
-            }
-            this.data.questCategories = this.data.questCategories.map(c => ({
-                ...c,
-                isVisible: c.isVisible ?? true,
-                themeId: c.themeId || "panel"
-            }));
-            this.data.keywords = (this.data.keywords || []).map(k => ({
-                ...k,
-                isVisible: k.isVisible ?? true,
-                revealedSecrets: k.revealedSecrets || []
-            }));
-            this.data.logs = (this.data.logs || []).slice(0, MAX_LOGS);
-        } catch (e) {
-            console.error("Failed to reload GM story data", e);
+    private getStorageKey = (): string => {
+        return this.isGM
+            ? `${GM_STORAGE_KEY}/${OBR.room.id}`
+            : `${PLAYER_STORAGE_KEY}/${OBR.room.id}`;
+    };
+
+    private applyLoadedData = (parsed: any) => {
+        this.data = { ...defaultData, ...parsed };
+        if (!this.data.questCategories || this.data.questCategories.length === 0) {
+            this.data.questCategories = defaultData.questCategories;
         }
+        this.data.questCategories = this.data.questCategories.map(c => ({
+            ...c,
+            isVisible: c.isVisible ?? true,
+            themeId: c.themeId || "panel"
+        }));
+        this.data.keywords = (this.data.keywords || []).map(k => ({
+            ...k,
+            isVisible: k.isVisible ?? true,
+            revealedSecrets: k.revealedSecrets || []
+        }));
+        this.data.logs = (this.data.logs || []).slice(0, MAX_LOGS);
+    };
+
+    // Serialize IndexedDB writes so rapid edits never overwrite each other out of order
+    private persistCurrentData = (version: number): Promise<void> => {
+        const key = this.getStorageKey();
+        const snapshot: StoryData = JSON.parse(JSON.stringify(this.data));
+        this.persistQueue = this.persistQueue
+            .then(async () => {
+                await idbSet(key, snapshot);
+                notifyStoryIdbChanged(key, version);
+            })
+            .catch(err => {
+                console.error("Failed to persist story data to IndexedDB", err);
+            });
+        return this.persistQueue;
+    };
+
+    // Reload latest state from IndexedDB after pending local writes complete
+    private reloadFromStorage = async () => {
+        await this.persistQueue;
+        const saved = await idbGet<StoryData>(this.getStorageKey());
+        if (!saved) return;
+        this.applyLoadedData(saved);
+    };
+
+    // Backward-compatible wrapper for GM handlers
+    private reloadGMDataFromStorage = async () => {
+        if (!this.isGM) return;
+        await this.reloadFromStorage();
     };
 
     // Prevent duplicate transaction handling across multiple GM instances
@@ -152,7 +187,6 @@ class StoryStore {
 
     saveSingleQuest = (quest: Quest) => {
         if (this.isGM) {
-            this.reloadGMDataFromStorage();
             const exists = this.data.quests.find(q => q.id === quest.id);
             this.saveQuests(exists ? this.data.quests.map(q => q.id === quest.id ? quest : q) : [...this.data.quests, quest]);
         } else {
@@ -162,7 +196,6 @@ class StoryStore {
 
     deleteSingleQuest = (questId: string) => {
         if (this.isGM) {
-            this.reloadGMDataFromStorage();
             this.saveQuests(this.data.quests.filter(q => q.id !== questId));
         } else {
             sendCompressedSync({ type: "PLAYER_DELETE_QUEST", questId }, { destination: "ALL" });
@@ -171,7 +204,6 @@ class StoryStore {
 
     reorderQuests = (newQuests: Quest[]) => {
         if (this.isGM) {
-            this.reloadGMDataFromStorage();
             this.saveQuests(newQuests);
         } else {
             sendCompressedSync({ type: "PLAYER_REORDER_QUESTS", quests: newQuests }, { destination: "ALL" });
@@ -180,7 +212,6 @@ class StoryStore {
 
     saveCategoriesProxy = (cats: QuestCategory[]) => {
         if (this.isGM) {
-            this.reloadGMDataFromStorage();
             this.saveQuestCategories(cats);
         } else {
             sendCompressedSync({ type: "PLAYER_SAVE_CATEGORIES", cats }, { destination: "ALL" });
@@ -192,49 +223,18 @@ class StoryStore {
         const role = await OBR.player.getRole();
         this.isGM = role === "GM";
 
-        const storageKey = this.isGM
-            ? `${GM_STORAGE_KEY}/${OBR.room.id}`
-            : `${PLAYER_STORAGE_KEY}/${OBR.room.id}`;
-
-        const saved = localStorage.getItem(storageKey);
+        const storageKey = this.getStorageKey();
+        const saved = await loadWithLegacyMigration<StoryData>(storageKey);
         if (saved) {
-            try {
-                const parsed = JSON.parse(saved);
-                this.data = { ...defaultData, ...parsed };
-                if (!this.data.questCategories || this.data.questCategories.length === 0) {
-                    this.data.questCategories = defaultData.questCategories;
-                }
-                this.data.questCategories = this.data.questCategories.map(c => ({
-                    ...c,
-                    isVisible: c.isVisible ?? true,
-                    themeId: c.themeId || "panel"
-                }));
-                this.data.keywords = (this.data.keywords || []).map(k => ({
-                    ...k,
-                    isVisible: k.isVisible ?? true,
-                    revealedSecrets: k.revealedSecrets || []
-                }));
-                this.data.logs = (this.data.logs || []).slice(0, MAX_LOGS);
-                this.notify();
-            } catch (e) {
-                console.error("Failed to parse story data", e);
-            }
+            this.applyLoadedData(saved);
+            this.notify();
         }
 
-        // Sync state across browser tabs and modal windows when localStorage changes
-        window.addEventListener("storage", (event) => {
-            if (this.isGM && event.key === `${GM_STORAGE_KEY}/${OBR.room.id}` && event.newValue) {
-                this.reloadGMDataFromStorage();
-                this.notify();
-            } else if (!this.isGM && event.key === `${PLAYER_STORAGE_KEY}/${OBR.room.id}` && event.newValue) {
-                try {
-                    const parsed = JSON.parse(event.newValue);
-                    this.data = { ...defaultData, ...parsed };
-                    this.notify();
-                } catch (e) {
-                    console.error("Failed to reload player story data", e);
-                }
-            }
+        // Sync state across browser tabs and modal windows when IndexedDB changes
+        if (this.unsubIdbSync) this.unsubIdbSync();
+        this.unsubIdbSync = subscribeStoryIdbChanges(storageKey, async () => {
+            await this.reloadFromStorage();
+            this.notify();
         });
 
         OBR.room.onMetadataChange((meta) => {
@@ -293,7 +293,7 @@ class StoryStore {
             if (!payload) return;
 
             if (payload.type === "REQUEST_SHOPS") {
-                if (this.isGM) this.reloadGMDataFromStorage();
+                if (this.isGM) await this.reloadGMDataFromStorage();
                 const visibleShops = this.isGM
                     ? this.data.shops.filter(s => s.isVisible !== false)
                     : this.data.shops;
@@ -304,7 +304,7 @@ class StoryStore {
                 return;
             }
             if (payload.type === "REQUEST_SYNC" && this.isGM) {
-                this.reloadGMDataFromStorage();
+                await this.reloadGMDataFromStorage();
                 if (!this.currentVersion) this.currentVersion = Date.now();
                 sendCompressedSync({
                     type: "SYNC_FULL_STATE",
@@ -346,7 +346,7 @@ class StoryStore {
                 }
                 this.data = { ...defaultData, ...payload.data, keywords: payload.data.keywords || [] };
                 this.currentVersion = payload.version || Date.now();
-                localStorage.setItem(`${PLAYER_STORAGE_KEY}/${OBR.room.id}`, JSON.stringify(this.data));
+                this.persistCurrentData(this.currentVersion);
                 this.notify();
             } else if (payload.type === "FORCE_OPEN_LEGACY") {
                 window.dispatchEvent(new CustomEvent("force-open-legacy", { detail: payload.legacyId }));
@@ -355,13 +355,13 @@ class StoryStore {
             } else if (payload.type === "GIFT_RECEIVED") {
                 window.dispatchEvent(new CustomEvent("gift-received", { detail: payload }));
                 if (this.isGM && payload.logMessage) {
-                    this.reloadGMDataFromStorage();
+                    await this.reloadGMDataFromStorage();
                     this.recordLogInternal(payload.logMessage);
                     this.publishData();
                 }
             } else if (payload.type === "UPDATE_LEGACY_NOTES") {
                 if (this.isGM) {
-                    this.reloadGMDataFromStorage();
+                    await this.reloadGMDataFromStorage();
                     this.data.legacies = this.data.legacies.map(l =>
                         l.id === payload.legacyId ? { ...l, partyNotes: payload.notes } : l
                     );
@@ -370,7 +370,7 @@ class StoryStore {
                     this.data.legacies = this.data.legacies.map(l =>
                         l.id === payload.legacyId ? { ...l, partyNotes: payload.notes } : l
                     );
-                    localStorage.setItem(`${PLAYER_STORAGE_KEY}/${OBR.room.id}`, JSON.stringify(this.data));
+                    this.persistCurrentData(Date.now());
                     this.notify();
                 }
                 window.dispatchEvent(
@@ -379,18 +379,18 @@ class StoryStore {
                     })
                 );
             } else if (payload.type === "TOGGLE_QUEST" && this.isGM) {
-                this.reloadGMDataFromStorage();
+                await this.reloadGMDataFromStorage();
                 this.saveQuests(this.data.quests.map(q => q.id === payload.questId ? { ...q, isCompleted: !q.isCompleted } : q));
             } else if (payload.type === "PLAYER_SAVE_QUEST" && this.isGM) {
-                this.reloadGMDataFromStorage();
+                await this.reloadGMDataFromStorage();
                 const incomingQuest = payload.quest;
                 const exists = this.data.quests.find(q => q.id === incomingQuest.id);
                 this.saveQuests(exists ? this.data.quests.map(q => q.id === incomingQuest.id ? incomingQuest : q) : [...this.data.quests, incomingQuest]);
             } else if (payload.type === "PLAYER_DELETE_QUEST" && this.isGM) {
-                this.reloadGMDataFromStorage();
+                await this.reloadGMDataFromStorage();
                 this.saveQuests(this.data.quests.filter(q => q.id !== payload.questId));
             } else if (payload.type === "PLAYER_REORDER_QUESTS" && this.isGM) {
-                this.reloadGMDataFromStorage();
+                await this.reloadGMDataFromStorage();
                 if (Array.isArray(payload.quests)) {
                     const hiddenQuests = this.data.quests.filter(q => q.isVisible === false);
                     const reorderedIds = new Set(payload.quests.map((q: Quest) => q.id));
@@ -398,7 +398,7 @@ class StoryStore {
                     this.saveQuests([...payload.quests, ...remainingHidden]);
                 }
             } else if (payload.type === "PLAYER_SAVE_CATEGORIES" && this.isGM) {
-                this.reloadGMDataFromStorage();
+                await this.reloadGMDataFromStorage();
                 this.saveQuestCategories(payload.cats);
             }
         });
@@ -415,7 +415,7 @@ class StoryStore {
             this.txQueue = this.txQueue
                 .then(async () => {
                     if (!this.claimTransaction(data.transactionId)) return;
-                    this.reloadGMDataFromStorage();
+                    await this.reloadGMDataFromStorage();
 
                     const sender = (await OBR.party.getPlayers()).find(p => p.connectionId === msg.connectionId);
                     const playerName = sender ? sender.name : "某人";
@@ -631,7 +631,7 @@ class StoryStore {
     publishData = () => {
         if (!this.isGM) return;
         this.currentVersion = Date.now();
-        localStorage.setItem(`${GM_STORAGE_KEY}/${OBR.room.id}`, JSON.stringify(this.data));
+        this.persistCurrentData(this.currentVersion);
         this.notify();
 
         if (this.publishTimer) {
@@ -640,7 +640,7 @@ class StoryStore {
 
         this.publishTimer = window.setTimeout(async () => {
             this.publishTimer = null;
-            this.reloadGMDataFromStorage();
+            await this.reloadGMDataFromStorage();
             await OBR.room.setMetadata({ [META_VERSION_KEY]: this.currentVersion });
             await sendCompressedSync({
                 type: "SYNC_FULL_STATE",
@@ -665,7 +665,6 @@ class StoryStore {
 
     broadcastKeyword = (keywordId: string) => {
         if (!this.isGM) return;
-        this.reloadGMDataFromStorage();
         const kw = this.data.keywords.find(k => k.id === keywordId);
         if (kw) {
             sendCompressedSync({
@@ -683,7 +682,6 @@ class StoryStore {
 
     updateLegacyNotes = (legacyId: string, notes: string) => {
         if (this.isGM) {
-            this.reloadGMDataFromStorage();
             this.saveLegacies(
                 this.data.legacies.map(l => (l.id === legacyId ? { ...l, partyNotes: notes } : l))
             );
@@ -691,7 +689,7 @@ class StoryStore {
             this.data.legacies = this.data.legacies.map(l =>
                 l.id === legacyId ? { ...l, partyNotes: notes } : l
             );
-            localStorage.setItem(`${PLAYER_STORAGE_KEY}/${OBR.room.id}`, JSON.stringify(this.data));
+            this.persistCurrentData(Date.now());
             this.notify();
         }
         sendCompressedSync({ type: "UPDATE_LEGACY_NOTES", legacyId, notes }, { destination: "ALL" });
@@ -699,7 +697,6 @@ class StoryStore {
 
     toggleQuestCompletion = (questId: string) => {
         if (this.isGM) {
-            this.reloadGMDataFromStorage();
             this.saveQuests(this.data.quests.map(q => q.id === questId ? { ...q, isCompleted: !q.isCompleted } : q));
         } else {
             sendCompressedSync({ type: "TOGGLE_QUEST", questId }, { destination: "ALL" });
@@ -733,7 +730,6 @@ class StoryStore {
 
     addLog = (message: string) => {
         if (!this.isGM) return;
-        this.reloadGMDataFromStorage();
         this.recordLogInternal(message);
         this.publishData();
     };

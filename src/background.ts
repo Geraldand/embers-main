@@ -397,15 +397,66 @@ function setupScene() {
                 name: data.name,
                 parameters: data.parameters || []
             }));
+
+            // Split spell index into chunks safely under OBR's 16KB per-key ceiling
+            const SPELL_INDEX_LEGACY_KEY = "com.battle-system.smoke/spell-index";
+            const SPELL_INDEX_META_KEY = "com.battle-system.smoke/spell-index_meta";
+            const SPELL_INDEX_CHUNK_PREFIX = "com.battle-system.smoke/spell-index_c";
+            const MAX_CHUNK_BYTES = 11500;
+            const encoder = new TextEncoder();
+
+            const chunks: any[][] = [];
+            let currentBatch: any[] = [];
+            for (const entry of embersIndex) {
+                const candidate = [...currentBatch, entry];
+                if (
+                    encoder.encode(JSON.stringify(candidate)).length > MAX_CHUNK_BYTES &&
+                    currentBatch.length > 0
+                ) {
+                    chunks.push(currentBatch);
+                    currentBatch = [entry];
+                } else {
+                    currentBatch = candidate;
+                }
+            }
+            if (currentBatch.length > 0) chunks.push(currentBatch);
+
+            const indexSignature = `${embersIndex.length}:${chunks.length}:${encoder.encode(JSON.stringify(embersIndex)).length}`;
+
             OBR.scene
                 .getMetadata()
                 .then(meta => {
-                    if (
-                        JSON.stringify(meta["com.battle-system.smoke/spell-index"]) !==
-                        JSON.stringify(embersIndex)
-                    ) {
-                        OBR.scene.setMetadata({ "com.battle-system.smoke/spell-index": embersIndex }).catch(() => {});
+                    const existingMeta = meta[SPELL_INDEX_META_KEY] as { signature?: string; chunkCount?: number } | undefined;
+                    const hasLegacyOversized = meta[SPELL_INDEX_LEGACY_KEY] !== undefined;
+                    if (existingMeta?.signature === indexSignature && !hasLegacyOversized) {
+                        return;
                     }
+
+                    const patch: Record<string, any> = {
+                        [SPELL_INDEX_LEGACY_KEY]: undefined,
+                        [SPELL_INDEX_META_KEY]: {
+                            version: 1,
+                            chunkCount: chunks.length,
+                            count: embersIndex.length,
+                            signature: indexSignature
+                        }
+                    };
+
+                    // Clear stale chunk keys if chunk count shrank
+                    for (const key of Object.keys(meta)) {
+                        if (key.startsWith(SPELL_INDEX_CHUNK_PREFIX)) {
+                            const idx = Number(key.slice(SPELL_INDEX_CHUNK_PREFIX.length));
+                            if (Number.isNaN(idx) || idx >= chunks.length) {
+                                patch[key] = undefined;
+                            }
+                        }
+                    }
+
+                    chunks.forEach((chunkData, idx) => {
+                        patch[`${SPELL_INDEX_CHUNK_PREFIX}${idx}`] = chunkData;
+                    });
+
+                    OBR.scene.setMetadata(patch).catch(() => {});
                 })
                 .catch(() => {});
 

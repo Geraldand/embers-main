@@ -36,12 +36,17 @@ import { Shop, ShopItem, ShopkeeperDialogue } from "../components/StoryManager/t
 import { useStoryData } from "../components/StoryManager/store";
 import { LEGACY_THEMES, DEFAULT_SHOPKEEPER_DIALOGUE } from "../components/StoryManager/constants";
 import {
-    compressImageFile,
+    compressImageUnderLimit,
     pickShopScenarioSentence,
     ACTIVE_SHOP_STORAGE_KEY
 } from "../components/StoryManager/ShopTab";
 import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, LightboxOverlay } from "../components/StoryManager/ImageCropper";
 import { StorySelect, StorySelectOption } from "../components/StoryManager/StoryDropdown";
+import {
+    ItemRichTextRenderer,
+    ItemRichTextEditor,
+    stripRichTextFormatting
+} from "../components/StoryManager/ItemRichText";
 import { downloadFileFromString } from "../utils";
 
 const SHOP_EVENT_CHANNEL = "com.yourname.character-sheet-extension/shop-events";
@@ -472,6 +477,10 @@ export default function ShopModal() {
     const [editingItem, setEditingItem] = useState<ShopItem | null>(null);
     const [formItem, setFormItem] = useState<Partial<ShopItem>>({});
     const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
+    const [pendingImportItems, setPendingImportItems] = useState<{
+        items: ShopItem[];
+        section: "items" | "boughtItems";
+    } | null>(null);
 
     const itemImageInputRef = useRef<HTMLInputElement | null>(null);
     const importItemsInputRef = useRef<HTMLInputElement | null>(null);
@@ -965,6 +974,32 @@ export default function ShopModal() {
         downloadFileFromString(JSON.stringify(targetList, null, 2), `${shop.name}_items.json`);
     };
 
+    const applyShopItemsImport = (
+        imported: ShopItem[],
+        section: "items" | "boughtItems",
+        mode: "replace" | "append"
+    ) => {
+        if (!shop) return;
+        playClickSound();
+        saveShops(
+            shops.map(s => {
+                if (s.id !== shop.id) return s;
+                const nextList =
+                    mode === "replace"
+                        ? imported
+                        : [...(s[section] || []), ...imported];
+                return { ...s, [section]: nextList };
+            })
+        );
+        const sectionLabel = section === "boughtItems" ? "二手收購" : "店內商品";
+        pushTradeNotice(
+            mode === "replace"
+                ? `已覆蓋「${sectionLabel}」，共 ${imported.length} 項商品`
+                : `已附加 ${imported.length} 項商品至「${sectionLabel}」`
+        );
+        setPendingImportItems(null);
+    };
+
     const handleImportShopItems = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file || !shop) return;
@@ -972,31 +1007,58 @@ export default function ShopModal() {
         reader.onload = (event) => {
             try {
                 const json = JSON.parse(event.target?.result as string);
-                if (Array.isArray(json)) {
-                    const imported: ShopItem[] = json.map((raw: any) => ({
-                        id: Date.now().toString(36) + Math.random().toString(36).substring(2, 7),
-                        name: raw.name || "未命名商品",
-                        description: raw.description || "",
-                        imageUrl: raw.imageUrl || "",
-                        imageCrop: raw.imageCrop || { ...DEFAULT_IMAGE_CROP },
-                        weight: Number(raw.weight) || 0,
-                        cost: Number(raw.cost) || 0,
-                        rarity: raw.rarity || "none",
-                        category: raw.category || "backpack",
-                        quantity: Number(raw.quantity) ?? 1,
-                        isVisible: raw.isVisible ?? true,
-                        isAttuned: Boolean(raw.isAttuned),
-                        isService: Boolean(raw.isService),
-                        isFeatured: Boolean(raw.isFeatured)
-                    }));
-                    saveShops(
-                        shops.map(s =>
-                            s.id === shop.id
-                                ? { ...s, [shopSection]: [...(s[shopSection] || []), ...imported] }
-                                : s
-                        )
-                    );
-                    pushTradeNotice(`已匯入 ${imported.length} 項商品`);
+                const rawList: any[] | null = Array.isArray(json)
+                    ? json
+                    : json && typeof json === "object"
+                    ? shopSection === "boughtItems" && Array.isArray(json.boughtItems)
+                        ? json.boughtItems
+                        : Array.isArray(json.items)
+                        ? json.items
+                        : null
+                    : null;
+
+                if (!rawList) {
+                    pushTradeNotice("找不到有效的商品陣列格式");
+                    return;
+                }
+
+                // Ensure every imported item has a unique ID
+                const usedIds = new Set<string>();
+                const imported: ShopItem[] = rawList
+                    .filter((raw: any) => raw && typeof raw === "object")
+                    .map((raw: any) => {
+                        let nextId =
+                            typeof raw.id === "string" && raw.id.trim() && !usedIds.has(raw.id)
+                                ? raw.id.trim()
+                                : Date.now().toString(36) + Math.random().toString(36).substring(2, 7);
+                        while (usedIds.has(nextId)) {
+                            nextId = Date.now().toString(36) + Math.random().toString(36).substring(2, 7);
+                        }
+                        usedIds.add(nextId);
+
+                        return {
+                            id: nextId,
+                            name: raw.name || "未命名商品",
+                            description: raw.description || "",
+                            imageUrl: raw.imageUrl || "",
+                            imageCrop: raw.imageCrop || { ...DEFAULT_IMAGE_CROP },
+                            weight: Number(raw.weight) || 0,
+                            cost: Number(raw.cost) || 0,
+                            rarity: raw.rarity || "none",
+                            category: raw.category || "backpack",
+                            quantity: Number(raw.quantity) ?? 1,
+                            isVisible: raw.isVisible ?? true,
+                            isAttuned: Boolean(raw.isAttuned),
+                            isService: Boolean(raw.isService),
+                            isFeatured: Boolean(raw.isFeatured)
+                        };
+                    });
+
+                const existingCount = (shop[shopSection] || []).length;
+                if (existingCount === 0) {
+                    applyShopItemsImport(imported, shopSection, "replace");
+                } else {
+                    setPendingImportItems({ items: imported, section: shopSection });
                 }
             } catch (err) {
                 pushTradeNotice("商品 JSON 匯入失敗");
@@ -1025,7 +1087,7 @@ export default function ShopModal() {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-            const compressed = await compressImageFile(file, 520, 0.78);
+            const compressed = await compressImageUnderLimit(file, 10000, 420);
             setFormItem(prev => ({
                 ...prev,
                 imageUrl: compressed,
@@ -1497,7 +1559,7 @@ export default function ShopModal() {
                                                 </div>
                                                 {item.description && (
                                                     <p className="text-xs opacity-65 line-clamp-1 mt-0.5">
-                                                        {item.description}
+                                                        {stripRichTextFormatting(item.description)}
                                                     </p>
                                                 )}
                                             </div>
@@ -2126,8 +2188,11 @@ export default function ShopModal() {
                                 )}
                             </div>
 
-                            <div className="text-sm leading-relaxed whitespace-pre-wrap break-words opacity-95 font-serif">
-                                {inspectingItem.item.description || "此物品尚無詳細說明。"}
+                            <div className="opacity-95">
+                                <ItemRichTextRenderer
+                                    content={inspectingItem.item.description}
+                                    emptyText="此物品尚無詳細說明。"
+                                />
                             </div>
                         </div>
                     </div>
@@ -2239,11 +2304,10 @@ export default function ShopModal() {
                                         />
                                     </div>
 
-                                    <textarea
+                                    <ItemRichTextEditor
                                         value={formItem.description || ""}
-                                        onChange={(e) => setFormItem({ ...formItem, description: e.target.value })}
+                                        onChange={(val) => setFormItem({ ...formItem, description: val })}
                                         placeholder="輸入商品詳細背景描述與效果..."
-                                        className="w-full h-24 bg-panel-base text-gray-200 text-xs rounded-xl p-2.5 outline-none resize-none overflow-y-auto editor-scrollbar border border-transparent focus:border-panel-active leading-relaxed"
                                     />
 
                                     <div className="grid grid-cols-3 gap-1.5">
@@ -2354,6 +2418,76 @@ export default function ShopModal() {
                                 className="px-5 py-1.5 rounded-full text-xs font-bold bg-panel-active text-white outline-none disabled:opacity-50"
                             >
                                 儲存商品
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Import Mode Confirmation Modal */}
+            {isGM && pendingImportItems && (
+                <div
+                    onClick={() => setPendingImportItems(null)}
+                    className="fixed inset-0 z-[280] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-[360px] flex flex-col rounded-2xl bg-panel-content text-white p-5 border border-panel-inactive shadow-2xl gap-3 animate-in zoom-in-95 duration-150"
+                    >
+                        <div className="flex items-center justify-between">
+                            <h3 className="font-bold text-base">選擇商品匯入方式</h3>
+                            <button
+                                type="button"
+                                onClick={() => setPendingImportItems(null)}
+                                className="text-gray-400 hover:text-white outline-none"
+                            >
+                                <FaXmark className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        <p className="text-xs text-gray-300 leading-relaxed">
+                            即將匯入 <span className="text-amber-300 font-black">{pendingImportItems.items.length}</span> 項商品至「
+                            {pendingImportItems.section === "boughtItems" ? "二手收購" : "店內商品"}
+                            」，目前此分區已有{" "}
+                            <span className="text-white font-black">
+                                {(shop[pendingImportItems.section] || []).length}
+                            </span>{" "}
+                            項商品。
+                        </p>
+
+                        <div className="flex flex-col gap-2 mt-1">
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    applyShopItemsImport(
+                                        pendingImportItems.items,
+                                        pendingImportItems.section,
+                                        "replace"
+                                    )
+                                }
+                                className="w-full py-2.5 px-3 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-500 text-white transition-colors outline-none"
+                            >
+                                清空目前分區並全部覆蓋
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    applyShopItemsImport(
+                                        pendingImportItems.items,
+                                        pendingImportItems.section,
+                                        "append"
+                                    )
+                                }
+                                className="w-full py-2.5 px-3 rounded-xl text-xs font-black bg-panel-active hover:brightness-110 text-white transition-all outline-none"
+                            >
+                                保留原有項目並附加匯入
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setPendingImportItems(null)}
+                                className="w-full py-2 rounded-xl text-xs font-bold text-gray-400 hover:text-white outline-none"
+                            >
+                                取消
                             </button>
                         </div>
                     </div>

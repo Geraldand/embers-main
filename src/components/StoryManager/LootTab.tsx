@@ -350,9 +350,19 @@ export default function LootTab() {
     };
 
     const handleExportAllLoots = () => {
+        playClickSound();
         downloadFileFromString(JSON.stringify(loots, null, 2), "loots_backup.json");
     };
 
+    const handleExportSingleLoot = (source: LootSource) => {
+        playClickSound();
+        const safeName = (source.name || "loot_region").replace(/[\\/:*?"<>|]/g, "_");
+        downloadFileFromString(JSON.stringify(source, null, 2), `${safeName}_loot.json`);
+        setToastMsg({ text: `已匯出探索地區「${source.name}」`, type: "success" });
+        setTimeout(() => setToastMsg(null), 2600);
+    };
+
+    // Smart import supporting both a single LootSource object and an array, updating matching IDs in place
     const handleImportAllLoots = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -360,13 +370,59 @@ export default function LootTab() {
         reader.onload = (event) => {
             try {
                 const json = JSON.parse(event.target?.result as string);
-                if (Array.isArray(json)) {
-                    saveLoots([...loots, ...json]);
-                    setToastMsg({ text: "成功匯入探索地區群組", type: "success" });
+                const incomingList: any[] = Array.isArray(json)
+                    ? json
+                    : json && typeof json === "object" && typeof json.name === "string"
+                    ? [json]
+                    : [];
+
+                if (incomingList.length === 0) {
+                    setToastMsg({ text: "找不到有效的探索地區資料", type: "error" });
                     setTimeout(() => setToastMsg(null), 3000);
+                    return;
                 }
-            } catch (err) {
-                alert("JSON 解析失敗。");
+
+                const merged = [...loots];
+                let updatedCount = 0;
+                let addedCount = 0;
+
+                for (const raw of incomingList) {
+                    if (!raw || typeof raw !== "object" || typeof raw.name !== "string") continue;
+                    const normalized: LootSource = {
+                        ...raw,
+                        id: raw.id || Date.now().toString(36) + Math.random().toString(36).substring(2, 6),
+                        name: raw.name.trim() || "未命名探索地區",
+                        description: raw.description || "",
+                        mapPins: Array.isArray(raw.mapPins) ? raw.mapPins : [],
+                        subCategories: Array.isArray(raw.subCategories) ? raw.subCategories : [],
+                        hiddenSubCategories: Array.isArray(raw.hiddenSubCategories) ? raw.hiddenSubCategories : [],
+                        items: Array.isArray(raw.items) ? raw.items : [],
+                        isVisible: raw.isVisible ?? false,
+                        createdAt: Number(raw.createdAt) || Date.now()
+                    };
+
+                    const idx = merged.findIndex(s => s.id === normalized.id);
+                    if (idx !== -1) {
+                        merged[idx] = normalized;
+                        updatedCount++;
+                    } else {
+                        merged.push(normalized);
+                        addedCount++;
+                    }
+                }
+
+                saveLoots(merged);
+                const summary =
+                    updatedCount > 0 && addedCount > 0
+                        ? `已更新 ${updatedCount} 個並新增 ${addedCount} 個探索地區`
+                        : updatedCount > 0
+                        ? `已覆蓋更新 ${updatedCount} 個探索地區`
+                        : `成功匯入 ${addedCount} 個探索地區`;
+                setToastMsg({ text: summary, type: "success" });
+                setTimeout(() => setToastMsg(null), 3000);
+            } catch {
+                setToastMsg({ text: "JSON 解析失敗，請檢查格式", type: "error" });
+                setTimeout(() => setToastMsg(null), 3000);
             }
         };
         reader.readAsText(file);
@@ -479,7 +535,7 @@ export default function LootTab() {
                             <div className="w-px h-3 bg-gray-600 mx-0.5"></div>
                             <label
                                 className="p-2 text-gray-400 hover:text-panel-active cursor-pointer transition-colors outline-none"
-                                title="匯入探索地區陣列"
+                                title="匯入單一或整組探索地區 JSON"
                             >
                                 <FaUpload className="w-3.5 h-3.5" />
                                 <input type="file" accept=".json" className="hidden" onChange={handleImportAllLoots} />
@@ -644,6 +700,13 @@ export default function LootTab() {
                                                     className="p-1 text-gray-300 hover:text-white outline-none"
                                                 >
                                                     <FaPencil className="w-3.5 h-3.5" />
+                                                </button>
+                                                <button
+                                                    onClick={() => handleExportSingleLoot(source)}
+                                                    title="單獨匯出此探索地區 JSON"
+                                                    className="p-1 text-gray-300 hover:text-amber-300 outline-none"
+                                                >
+                                                    <FaDownload className="w-3.5 h-3.5" />
                                                 </button>
                                                 <button
                                                     onClick={() =>

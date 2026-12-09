@@ -132,7 +132,64 @@ export function compressImageFile(file: File, maxDimension = 720, quality = 0.8)
         reader.readAsDataURL(file);
     });
 }
+// Compress uploaded item image strictly under byte limit so token metadata stays under 16KB
+export function compressImageUnderLimit(
+    file: File,
+    maxBytes = 10000,
+    startDimension = 420
+): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            const img = new Image();
+            img.onload = () => {
+                let dim = startDimension;
+                let quality = 0.78;
+                const canvas = document.createElement("canvas");
+                const ctx = canvas.getContext("2d");
+                if (!ctx) {
+                    reject(new Error("Canvas context unavailable"));
+                    return;
+                }
 
+                let bestResult = "";
+                for (let attempt = 0; attempt < 10; attempt++) {
+                    let { width, height } = img;
+                    if (width > dim || height > dim) {
+                        if (width > height) {
+                            height = Math.max(1, Math.round((height * dim) / width));
+                            width = dim;
+                        } else {
+                            width = Math.max(1, Math.round((width * dim) / height));
+                            height = dim;
+                        }
+                    }
+                    canvas.width = width;
+                    canvas.height = height;
+                    ctx.clearRect(0, 0, width, height);
+                    ctx.drawImage(img, 0, 0, width, height);
+                    const dataUrl = canvas.toDataURL("image/webp", quality);
+                    bestResult = dataUrl;
+
+                    if (new TextEncoder().encode(dataUrl).length <= maxBytes) {
+                        resolve(dataUrl);
+                        return;
+                    }
+                    if (quality > 0.35) {
+                        quality = Number((quality - 0.14).toFixed(2));
+                    } else {
+                        dim = Math.max(96, Math.round(dim * 0.75));
+                    }
+                }
+                resolve(bestResult);
+            };
+            img.onerror = reject;
+            img.src = e.target?.result as string;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+    });
+}
 const INVENTORY_CATEGORIES = [
     { id: "equipped", name: "裝備中", weight: 0 },
     { id: "backpack", name: "背包", weight: 5 },
@@ -534,9 +591,19 @@ export default function ShopTab() {
     };
 
     const handleExportAllShops = () => {
+        playClickSound();
         downloadFileFromString(JSON.stringify(shops, null, 2), "shops_backup.json");
     };
 
+    const handleExportSingleShop = (shop: Shop) => {
+        playClickSound();
+        const safeName = (shop.name || "shop").replace(/[\\/:*?"<>|]/g, "_");
+        downloadFileFromString(JSON.stringify(shop, null, 2), `${safeName}_shop.json`);
+        setToastMsg({ text: `已匯出商店「${shop.name}」`, type: "success" });
+        setTimeout(() => setToastMsg(null), 2600);
+    };
+
+    // Smart import supporting both a single Shop object and an array, updating matching IDs in place
     const handleImportAllShops = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -544,13 +611,59 @@ export default function ShopTab() {
         reader.onload = (event) => {
             try {
                 const json = JSON.parse(event.target?.result as string);
-                if (Array.isArray(json)) {
-                    saveShops([...shops, ...json]);
-                    setToastMsg({ text: "成功匯入商店群組", type: "success" });
+                const incomingList: any[] = Array.isArray(json)
+                    ? json
+                    : json && typeof json === "object" && typeof json.name === "string"
+                    ? [json]
+                    : [];
+
+                if (incomingList.length === 0) {
+                    setToastMsg({ text: "找不到有效的商店資料", type: "error" });
                     setTimeout(() => setToastMsg(null), 3000);
+                    return;
                 }
-            } catch (err) {
-                alert("JSON 解析失敗。");
+
+                const merged = [...shops];
+                let updatedCount = 0;
+                let addedCount = 0;
+
+                for (const raw of incomingList) {
+                    if (!raw || typeof raw !== "object" || typeof raw.name !== "string") continue;
+                    const normalized: Shop = {
+                        ...raw,
+                        id: raw.id || Date.now().toString(36) + Math.random().toString(36).substring(2, 6),
+                        name: raw.name.trim() || "未命名商店",
+                        description: raw.description || "",
+                        items: Array.isArray(raw.items) ? raw.items : [],
+                        boughtItems: Array.isArray(raw.boughtItems) ? raw.boughtItems : [],
+                        isVisible: raw.isVisible ?? true,
+                        priceMultiplier: Number(raw.priceMultiplier) || 1,
+                        buybackMultiplier: Math.min(1, Math.max(0, raw.buybackMultiplier ?? 1)),
+                        createdAt: Number(raw.createdAt) || Date.now()
+                    };
+
+                    const idx = merged.findIndex(s => s.id === normalized.id);
+                    if (idx !== -1) {
+                        merged[idx] = normalized;
+                        updatedCount++;
+                    } else {
+                        merged.push(normalized);
+                        addedCount++;
+                    }
+                }
+
+                saveShops(merged);
+                const summary =
+                    updatedCount > 0 && addedCount > 0
+                        ? `已更新 ${updatedCount} 家並新增 ${addedCount} 家商店`
+                        : updatedCount > 0
+                        ? `已覆蓋更新 ${updatedCount} 家商店`
+                        : `成功匯入 ${addedCount} 家商店`;
+                setToastMsg({ text: summary, type: "success" });
+                setTimeout(() => setToastMsg(null), 3000);
+            } catch {
+                setToastMsg({ text: "JSON 解析失敗，請檢查格式", type: "error" });
+                setTimeout(() => setToastMsg(null), 3000);
             }
         };
         reader.readAsText(file);
@@ -667,7 +780,7 @@ export default function ShopTab() {
                             <div className="w-px h-3 bg-gray-600 mx-0.5"></div>
                             <label
                                 className="p-2 text-gray-400 hover:text-panel-active cursor-pointer transition-colors outline-none"
-                                title="匯入商店陣列"
+                                title="匯入單家或整組商店 JSON"
                             >
                                 <FaUpload className="w-3.5 h-3.5" />
                                 <input type="file" accept=".json" className="hidden" onChange={handleImportAllShops} />
@@ -833,6 +946,13 @@ export default function ShopTab() {
                                                     className="p-1 text-gray-300 hover:text-white outline-none"
                                                 >
                                                     <FaPencil className="w-3.5 h-3.5" />
+                                                </button>
+                                                <button
+                                                    onClick={() => handleExportSingleShop(shop)}
+                                                    title="單獨匯出此商店 JSON"
+                                                    className="p-1 text-gray-300 hover:text-amber-300 outline-none"
+                                                >
+                                                    <FaDownload className="w-3.5 h-3.5" />
                                                 </button>
                                                 <button
                                                     onClick={() =>

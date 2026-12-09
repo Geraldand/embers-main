@@ -16,6 +16,23 @@ a {
     color: rgb(187, 153, 255);
 }
 
+/* Scope legacy docs table styles so other views are not affected */
+.docs-container table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.docs-container table,
+.docs-container th,
+.docs-container td {
+    border: 1px solid white;
+}
+
+.docs-container td {
+    padding: 0 0.5rem;
+    text-align: center;
+}
+
 table {
     width: 100%;
     border-collapse: collapse;
