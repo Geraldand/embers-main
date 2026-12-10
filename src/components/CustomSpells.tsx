@@ -1,6 +1,7 @@
 // src/components/CustomSpells.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
+import { FULL_BACKUP_RESTORED_EVENT } from "./Settings/fullBackup";
 import {
     FaArrowDownAZ,
     FaArrowDownWideShort,
@@ -186,12 +187,17 @@ export default function CustomSpells() {
                 loadAndReconcileSpells();
             }
         };
+        const onFullRestore = () => {
+            loadAndReconcileSpells();
+        };
         window.addEventListener("storage", onStorage);
+        window.addEventListener(FULL_BACKUP_RESTORED_EVENT, onFullRestore);
 
         return () => {
             unsubScene();
             unsubRoom();
             window.removeEventListener("storage", onStorage);
+            window.removeEventListener(FULL_BACKUP_RESTORED_EVENT, onFullRestore);
         };
     }, [obr.ready, loadAndReconcileSpells]);
 

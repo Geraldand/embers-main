@@ -1,5 +1,6 @@
 // src/components/SpellBook.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FULL_BACKUP_RESTORED_EVENT } from "./Settings/fullBackup"
 import OBR from "@owlbear-rodeo/sdk";
 import {
     FaArrowDownAZ,
@@ -556,8 +557,17 @@ export default function SpellBook() {
                 setMasterVolume(getMasterSoundVolume());
             }
         };
+        const onFullRestore = () => {
+            loadGroups();
+            setMasterVolume(getMasterSoundVolume());
+            refreshAvailableSpellList();
+        };
         window.addEventListener("storage", onStorage);
-        return () => window.removeEventListener("storage", onStorage);
+        window.addEventListener(FULL_BACKUP_RESTORED_EVENT, onFullRestore);
+        return () => {
+            window.removeEventListener("storage", onStorage);
+            window.removeEventListener(FULL_BACKUP_RESTORED_EVENT, onFullRestore);
+        };
     }, [obr.ready, verifyAndMigrateGroups]);
 
     useEffect(() => {

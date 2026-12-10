@@ -35,8 +35,10 @@ export default function StoryManager({ openRecap, renderLeftToggle }: { openReca
 
     const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
         loadJSONFile(e, (json) => {
-            if (confirm("警告：匯入將會覆蓋當前所有的故事紀錄。確定要繼續嗎？")) {
-                importData(json);
+            const targetStory =
+                json && typeof json === "object" && json.storyData ? json.storyData : json;
+            if (confirm("警告：匯入將會覆蓋當前所有的故事、商店與戰利品紀錄。確定要繼續嗎？")) {
+                importData(targetStory);
             }
         });
     };

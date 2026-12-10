@@ -1,14 +1,17 @@
 // src/components/Settings/SettingsComponent.tsx
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import OBR, { GridScale, isImage } from "@owlbear-rodeo/sdk";
 import {
     FaCloudArrowUp,
     FaCrosshairs,
+    FaDownload,
+    FaFloppyDisk,
     FaGear,
     FaMinus,
     FaPlus,
     FaRotateLeft,
     FaTrash,
+    FaUpload,
     FaUserShield,
     FaVolumeHigh
 } from "react-icons/fa6";
@@ -22,10 +25,18 @@ import {
     setSettingsValue,
     SETTINGS_CHANNEL
 } from "./settings";
+import {
+    collectFullEmbersBackup,
+    EmbersBackupSummary,
+    getEmbersBackupSummary,
+    restoreFullEmbersBackup
+} from "./fullBackup";
 import { useOBR } from "../../react-obr/providers";
 import { SimplifiedItem } from "../../types/misc";
 import {
+    downloadFileFromString,
     getMasterSoundVolume,
+    loadJSONFile,
     playClickSound,
     setMasterSoundVolume
 } from "../../utils";
@@ -110,6 +121,16 @@ export default function Settings() {
     const [playersCastSpells, setPlayersCastSpells] = useState<boolean>(true);
     const [summonedEntities, setSummonedEntities] = useState<string>("caster");
     const [statusNote, setStatusNote] = useState<string | null>(null);
+
+    const [includeStory, setIncludeStory] = useState<boolean>(true);
+    const [includeSpellbook, setIncludeSpellbook] = useState<boolean>(true);
+    const [includeCustomSpells, setIncludeCustomSpells] = useState<boolean>(true);
+    const [includeSettings, setIncludeSettings] = useState<boolean>(true);
+    const [backupRestoreMode, setBackupRestoreMode] = useState<"merge" | "overwrite">("overwrite");
+    const [backupSummary, setBackupSummary] = useState<EmbersBackupSummary>(() =>
+        getEmbersBackupSummary()
+    );
+    const fullBackupInputRef = useRef<HTMLInputElement | null>(null);
 
     const flashNote = (msg: string) => {
         setStatusNote(msg);
@@ -228,7 +249,61 @@ export default function Settings() {
         setSummonedEntities(next);
         setGlobalSettingsValue(GLOBAL_STORAGE_KEYS.SUMMONED_ENTITIES_RULE, next);
     };
+    const handleExportFullProject = async () => {
+        if (!includeStory && !includeSpellbook && !includeCustomSpells && !includeSettings) {
+            flashNote("請至少勾選一項備份項目");
+            return;
+        }
+        playClickSound();
+        const payload = await collectFullEmbersBackup({
+            includeStory,
+            includeSpellbook,
+            includeCustomSpells,
+            includeSettings
+        });
+        const dateStr = new Date().toISOString().split("T")[0];
+        downloadFileFromString(
+            JSON.stringify(payload, null, 2),
+            `embers_full_backup_${dateStr}.json`
+        );
+        setBackupSummary(getEmbersBackupSummary());
+        flashNote("完整專案備份已下載");
+    };
 
+    const handleImportFullProject = (e: React.ChangeEvent<HTMLInputElement>) => {
+        loadJSONFile(e, async json => {
+            try {
+                const parts = await restoreFullEmbersBackup(
+                    json,
+                    {
+                        includeStory,
+                        includeSpellbook,
+                        includeCustomSpells,
+                        includeSettings
+                    },
+                    backupRestoreMode,
+                    obr.player?.role === "GM"
+                );
+                reloadSettings();
+                if (obr.ready && obr.sceneReady) {
+                    getGlobalSettingsValue(GLOBAL_STORAGE_KEYS.PLAYERS_CAN_CAST_SPELLS).then(val =>
+                        setPlayersCastSpells(Boolean(val))
+                    );
+                    getGlobalSettingsValue(GLOBAL_STORAGE_KEYS.SUMMONED_ENTITIES_RULE).then(val =>
+                        setSummonedEntities(typeof val === "string" ? val : "caster")
+                    );
+                }
+                setBackupSummary(getEmbersBackupSummary());
+                if (parts.length > 0) {
+                    flashNote(`已還原：${parts.join("、")}`);
+                } else {
+                    flashNote("備份檔內無符合已勾選項目的資料");
+                }
+            } catch {
+                flashNote("全備份匯入失敗，請確認檔案格式");
+            }
+        });
+    };
     const autoScaleValue = Number((tryComputeGridScaling(gridScale) ?? 1).toFixed(2));
     const displayScaleValue = gridScalingFactor ?? autoScaleValue;
 
@@ -442,6 +517,123 @@ export default function Settings() {
                     </div>
                 </div>
             )}
+            
+        {/* Full Project Backup & Restore Center */}
+            <div className="flex flex-col gap-2.5 pt-2 border-t border-panel-inactive">
+                <input
+                    ref={fullBackupInputRef}
+                    type="file"
+                    accept=".json"
+                    className="hidden"
+                    onChange={handleImportFullProject}
+                />
+                <span className="flex items-center gap-1.5 text-[11px] font-black tracking-wide text-gray-400">
+                    <FaFloppyDisk className="w-3 h-3 text-emerald-300" />
+                    全專案統一備份與還原
+                </span>
+
+                <div className="p-3 rounded-xl bg-panel-base border border-panel-inactive/70 flex flex-col gap-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                        {obr.player?.role === "GM" && (
+                            <label className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-panel-content border border-white/5 cursor-pointer text-[11px] font-bold">
+                                <input
+                                    type="checkbox"
+                                    checked={includeStory}
+                                    onChange={e => setIncludeStory(e.target.checked)}
+                                    className="accent-[#bb99ff]"
+                                />
+                                <span className="truncate">
+                                    故事商店 ({backupSummary.shopCount}店/{backupSummary.lootCount}區)
+                                </span>
+                            </label>
+                        )}
+                        <label className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-panel-content border border-white/5 cursor-pointer text-[11px] font-bold">
+                            <input
+                                type="checkbox"
+                                checked={includeSpellbook}
+                                onChange={e => setIncludeSpellbook(e.target.checked)}
+                                className="accent-[#bb99ff]"
+                            />
+                            <span className="truncate">
+                                法術書 ({backupSummary.spellbookGroupCount}組)
+                            </span>
+                        </label>
+                        {obr.player?.role === "GM" && (
+                            <label className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-panel-content border border-white/5 cursor-pointer text-[11px] font-bold">
+                                <input
+                                    type="checkbox"
+                                    checked={includeCustomSpells}
+                                    onChange={e => setIncludeCustomSpells(e.target.checked)}
+                                    className="accent-[#bb99ff]"
+                                />
+                                <span className="truncate">
+                                    自訂法術與素材 ({backupSummary.customSpellCount}項)
+                                </span>
+                            </label>
+                        )}
+                        <label className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-panel-content border border-white/5 cursor-pointer text-[11px] font-bold">
+                            <input
+                                type="checkbox"
+                                checked={includeSettings}
+                                onChange={e => setIncludeSettings(e.target.checked)}
+                                className="accent-[#bb99ff]"
+                            />
+                            <span className="truncate">系統與細微設定</span>
+                        </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-panel-content border border-white/5">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setBackupRestoreMode("merge");
+                            }}
+                            className={`py-1 rounded-md text-[11px] font-bold transition-colors outline-none ${
+                                backupRestoreMode === "merge"
+                                    ? "bg-emerald-600 text-white"
+                                    : "text-gray-400 hover:text-white"
+                            }`}
+                        >
+                            還原模式：合併保留
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                setBackupRestoreMode("overwrite");
+                            }}
+                            className={`py-1 rounded-md text-[11px] font-bold transition-colors outline-none ${
+                                backupRestoreMode === "overwrite"
+                                    ? "bg-rose-600 text-white"
+                                    : "text-gray-400 hover:text-white"
+                            }`}
+                        >
+                            還原模式：完全覆蓋
+                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                        <button
+                            type="button"
+                            onClick={handleExportFullProject}
+                            className="flex items-center justify-center gap-1.5 py-2 rounded-full bg-panel-active hover:brightness-110 text-xs font-black text-white outline-none transition-all"
+                        >
+                            <FaDownload className="w-3 h-3" /> 匯出全備份
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                playClickSound();
+                                fullBackupInputRef.current?.click();
+                            }}
+                            className="flex items-center justify-center gap-1.5 py-2 rounded-full bg-panel-content hover:bg-panel-inactive border border-panel-inactive text-xs font-black text-white outline-none transition-colors"
+                        >
+                            <FaUpload className="w-3 h-3" /> 匯入還原
+                        </button>
+                    </div>
+                </div>
+            </div>
         </div>
     );
 }
