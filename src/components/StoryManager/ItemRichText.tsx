@@ -947,11 +947,11 @@ export function ItemRichTextRenderer({
                 if (blk.kind === "table" && blk.headers) {
                     return (
                         <div key={k} className="w-full overflow-x-auto rounded-xl border border-current/15 bg-black/25">
-                            <table className="w-full text-left border-collapse text-xs">
+                            <table className="w-full text-left border-collapse !border-0 text-xs">
                                 <thead>
                                     <tr className="border-b border-current/15 bg-white/[0.06] font-black text-[#d8b4fe]">
                                         {blk.headers.map((h, hIdx) => (
-                                            <th key={`${k}-th-${hIdx}`} className="px-2.5 py-1.5 whitespace-nowrap">
+                                            <th key={`${k}-th-${hIdx}`} className="px-2.5 py-2 whitespace-nowrap !border-0 !text-left">
                                                 {renderInline(h, `${k}-th-${hIdx}`)}
                                             </th>
                                         ))}
@@ -961,7 +961,7 @@ export function ItemRichTextRenderer({
                                     {(blk.rows || []).map((row, rIdx) => (
                                         <tr key={`${k}-tr-${rIdx}`}>
                                             {blk.headers!.map((_, cIdx) => (
-                                                <td key={`${k}-td-${rIdx}-${cIdx}`} className="px-2.5 py-1.5 align-top leading-relaxed">
+                                                <td key={`${k}-td-${rIdx}-${cIdx}`} className="px-2.5 py-1.5 align-top leading-relaxed !border-0 !text-left">
                                                     {renderInline(row[cIdx] || "", `${k}-td-${rIdx}-${cIdx}`)}
                                                 </td>
                                             ))}
