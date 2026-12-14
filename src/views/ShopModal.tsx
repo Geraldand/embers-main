@@ -32,7 +32,7 @@ import {
     FaStar,
     FaUser
 } from "react-icons/fa6";
-import { Shop, ShopItem, ShopkeeperDialogue } from "../components/StoryManager/types";
+import { Shop, ShopItem, ShopkeeperDialogue, GrantedStatusConfig, ItemImageLayout } from "../components/StoryManager/types";
 import { useStoryData } from "../components/StoryManager/store";
 import { LEGACY_THEMES, DEFAULT_SHOPKEEPER_DIALOGUE } from "../components/StoryManager/constants";
 import {
@@ -40,7 +40,7 @@ import {
     pickShopScenarioSentence,
     ACTIVE_SHOP_STORAGE_KEY
 } from "../components/StoryManager/storyUtils";
-import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, LightboxOverlay } from "../components/StoryManager/ImageCropper";
+import { ImageCropper, CroppedImage, AdaptiveItemDetailHeader, DEFAULT_IMAGE_CROP, LightboxOverlay } from "../components/StoryManager/ImageCropper";
 import { StorySelect, StorySelectOption } from "../components/StoryManager/StoryDropdown";
 import {
     ItemRichTextRenderer,
@@ -111,6 +111,101 @@ const BUYBACK_OPTIONS: StorySelectOption[] = [
     { value: "0.8", label: "收購 x0.8" },
     { value: "1", label: "收購 x1.0" }
 ];
+
+const SHOP_EFFECT_KIND_OPTIONS: StorySelectOption[] = [
+    { value: "all_d20", label: "全部檢定 (d20)" },
+    { value: "all_attacks", label: "全部攻擊命中" },
+    { value: "melee_attack", label: "近戰攻擊命中" },
+    { value: "ranged_attack", label: "遠程攻擊命中" },
+    { value: "spell_attack", label: "法術攻擊命中" },
+    { value: "damage", label: "全部傷害" },
+    { value: "melee_damage", label: "近戰傷害" },
+    { value: "ranged_damage", label: "遠程傷害" },
+    { value: "all_saves", label: "全部豁免" },
+    { value: "specific_save", label: "指定屬性豁免" },
+    { value: "specific_check", label: "指定屬性檢定" },
+    { value: "all_skills", label: "全部技能檢定" },
+    { value: "specific_skill", label: "指定技能檢定" },
+    { value: "initiative", label: "先攻檢定" }
+];
+
+const SHOP_ABILITY_OPTIONS: StorySelectOption[] = [
+    { value: "str", label: "力量" },
+    { value: "dex", label: "敏捷" },
+    { value: "con", label: "體質" },
+    { value: "int", label: "智力" },
+    { value: "wis", label: "感知" },
+    { value: "cha", label: "魅力" }
+];
+
+const SHOP_SKILL_OPTIONS: StorySelectOption[] = [
+    { value: "athletics", label: "運動" },
+    { value: "acrobatics", label: "體操" },
+    { value: "sleightOfHand", label: "巧手" },
+    { value: "stealth", label: "隱匿" },
+    { value: "arcana", label: "奧秘" },
+    { value: "history", label: "歷史" },
+    { value: "investigation", label: "調查" },
+    { value: "nature", label: "自然" },
+    { value: "religion", label: "宗教" },
+    { value: "animalHandling", label: "馴獸" },
+    { value: "insight", label: "洞悉" },
+    { value: "medicine", label: "醫療" },
+    { value: "perception", label: "察覺" },
+    { value: "survival", label: "生存" },
+    { value: "deception", label: "欺瞞" },
+    { value: "intimidation", label: "威嚇" },
+    { value: "performance", label: "表演" },
+    { value: "persuasion", label: "說服" }
+];
+
+const SHOP_ABILITY_MAP: Record<string, string> = Object.fromEntries(
+    SHOP_ABILITY_OPTIONS.map(o => [o.value, o.label])
+);
+const SHOP_SKILL_MAP: Record<string, string> = Object.fromEntries(
+    SHOP_SKILL_OPTIONS.map(o => [o.value, o.label])
+);
+const SHOP_EFFECT_KIND_MAP: Record<string, string> = Object.fromEntries(
+    SHOP_EFFECT_KIND_OPTIONS.map(o => [o.value, o.label])
+);
+
+function resolveShopTargetLabel(target: string): string {
+    if (SHOP_EFFECT_KIND_MAP[target]) return SHOP_EFFECT_KIND_MAP[target];
+    if (target.startsWith("skill_")) return `${SHOP_SKILL_MAP[target.slice(6)] || target.slice(6)}檢定`;
+    if (target.startsWith("save_")) return `${SHOP_ABILITY_MAP[target.slice(5)] || target.slice(5)}豁免`;
+    if (target.startsWith("check_")) return `${SHOP_ABILITY_MAP[target.slice(6)] || target.slice(6)}檢定`;
+    return target;
+}
+
+function formatGrantedStatusSummary(gs?: GrantedStatusConfig): string {
+    if (!gs || !gs.name?.trim()) return "";
+    const parts: string[] = [];
+    const eff = gs.effects;
+    if (Array.isArray(eff?.rollEffects)) {
+        for (const rollEff of eff.rollEffects) {
+            if (!rollEff?.target) continue;
+            const tgt = resolveShopTargetLabel(rollEff.target);
+            const mods: string[] = [];
+            if (rollEff.flatBonus) mods.push(`${rollEff.flatBonus > 0 ? "+" : ""}${rollEff.flatBonus}`);
+            if (rollEff.bonusDice?.trim()) mods.push(rollEff.bonusDice.trim());
+            if (rollEff.rollMode === "advantage") mods.push("優勢");
+            if (rollEff.rollMode === "disadvantage") mods.push("劣勢");
+            if (mods.length > 0) parts.push(`${tgt} ${mods.join(" ")}`);
+        }
+    }
+    if (eff?.tempHp && eff.tempHp > 0) parts.push(`臨時HP +${eff.tempHp}`);
+    if (eff?.acMod) parts.push(`AC ${eff.acMod > 0 ? "+" : ""}${eff.acMod}`);
+    if (eff?.speedMod) parts.push(`速度 ${eff.speedMod > 0 ? "+" : ""}${eff.speedMod}呎`);
+    const durStr =
+        gs.duration > 0
+            ? gs.unit === "round"
+                ? `${gs.duration}輪`
+                : gs.duration >= 60 && gs.duration % 60 === 0
+                ? `${gs.duration / 60}時`
+                : `${gs.duration}分`
+            : "常駐";
+    return parts.length > 0 ? `${gs.name}（${parts.join("・")}｜${durStr}）` : `${gs.name}（${durStr}）`;
+}
 
 function playItemInspectSound() {
     playUiSound("/quest_check.mp3", 0.3, 120);
@@ -917,12 +1012,26 @@ export default function ShopModal() {
     const handleSaveShopItem = () => {
         if (!shop || !formItem.name?.trim()) return;
         playClickSound();
+        const gs = formItem.grantedStatus;
+        const cleanGrantedStatus: GrantedStatusConfig | undefined =
+            gs && gs.name && gs.name.trim()
+                ? {
+                      name: gs.name.trim(),
+                      duration: Math.max(0, Math.round(Number(gs.duration) || 0)),
+                      unit: gs.unit === "round" ? "round" : "minute",
+                      tone: gs.tone || "buff",
+                      description: gs.description?.trim() || "",
+                      effects: gs.effects
+                  }
+                : undefined;
+
         const newItem: ShopItem = {
             id: editingItem?.id || Date.now().toString(36),
             name: formItem.name.trim(),
             description: formItem.description || "",
             imageUrl: formItem.imageUrl || "",
             imageCrop: formItem.imageCrop || { ...DEFAULT_IMAGE_CROP },
+            imageLayout: formItem.imageLayout || "auto",
             weight: Number(formItem.weight) || 0,
             cost: Number(formItem.cost) || 0,
             rarity: formItem.rarity || "none",
@@ -931,7 +1040,8 @@ export default function ShopModal() {
             isVisible: formItem.isVisible ?? true,
             isAttuned: Boolean(formItem.isAttuned),
             isService: Boolean(formItem.isService),
-            isFeatured: Boolean(formItem.isFeatured)
+            isFeatured: Boolean(formItem.isFeatured),
+            grantedStatus: cleanGrantedStatus
         };
 
         saveShops(
@@ -1022,6 +1132,7 @@ export default function ShopModal() {
                             description: raw.description || "",
                             imageUrl: raw.imageUrl || "",
                             imageCrop: raw.imageCrop || { ...DEFAULT_IMAGE_CROP },
+                            imageLayout: raw.imageLayout || "auto",
                             weight: Number(raw.weight) || 0,
                             cost: Number(raw.cost) || 0,
                             rarity: raw.rarity || "none",
@@ -1030,7 +1141,8 @@ export default function ShopModal() {
                             isVisible: raw.isVisible ?? true,
                             isAttuned: Boolean(raw.isAttuned),
                             isService: Boolean(raw.isService),
-                            isFeatured: Boolean(raw.isFeatured)
+                            isFeatured: Boolean(raw.isFeatured),
+                            grantedStatus: raw.grantedStatus || undefined
                         };
                     });
 
@@ -1495,7 +1607,8 @@ export default function ShopModal() {
                                                     src={item.imageUrl}
                                                     alt={item.name}
                                                     crop={item.imageCrop}
-                                                    containerClassName="w-10 h-10 sm:w-11 sm:h-11 rounded-lg shrink-0 border border-white/15 bg-black/25"
+                                                    objectFit="contain"
+                                                    containerClassName="w-10 h-10 sm:w-11 sm:h-11 shrink-0"
                                                 />
                                             )}
 
@@ -1514,6 +1627,11 @@ export default function ShopModal() {
                                                     {item.isService && (
                                                         <span className="text-[10px] font-bold text-amber-300/90 shrink-0">
                                                             [服務]
+                                                        </span>
+                                                    )}
+                                                    {item.grantedStatus?.name && (
+                                                        <span className="text-[10px] font-bold text-[#c4b5fd] shrink-0">
+                                                            [狀態:{item.grantedStatus.name}]
                                                         </span>
                                                     )}
                                                     <span
@@ -1959,7 +2077,8 @@ export default function ShopModal() {
                                                             src={invItem.imageUrl}
                                                             alt={invItem.name}
                                                             crop={invItem.imageCrop}
-                                                            containerClassName="w-9 h-9 rounded-lg shrink-0 border border-white/15 bg-black/25"
+                                                            objectFit="contain"
+                                                            containerClassName="w-9 h-9 shrink-0"
                                                         />
                                                     )}
                                                     <div className="min-w-0 flex-1">
@@ -2101,73 +2220,52 @@ export default function ShopModal() {
                             color: themeObj.text,
                             borderColor: themeObj.border || "rgba(255,255,255,0.2)"
                         }}
-                        className="w-full max-w-[400px] max-h-[82vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+                        className="w-full max-w-[430px] max-h-[84vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
                     >
-                        {inspectingItem.item.imageUrl && (
-                            <CroppedImage
-                                src={inspectingItem.item.imageUrl}
-                                alt={inspectingItem.item.name}
-                                crop={inspectingItem.item.imageCrop}
-                                title="點擊檢視完整圖片"
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    playItemInspectSound();
-                                    setLightboxImage({
-                                        src: inspectingItem.item.imageUrl!,
-                                        title: inspectingItem.item.name
-                                    });
-                                }}
-                                containerClassName="w-full h-56 bg-black/30 border-b border-current/15 shrink-0"
-                            />
-                        )}
-                        <div className="p-5 overflow-y-auto editor-scrollbar flex-1">
-                            <div className="flex items-start justify-between gap-2 border-b border-current/15 pb-3 mb-3">
-                                <div className="min-w-0 flex-1">
-                                    <span className="text-[11px] font-bold opacity-70 block mb-0.5">
-                                        {inspectingItem.sourceLabel}
+                        <AdaptiveItemDetailHeader
+                            imageUrl={inspectingItem.item.imageUrl}
+                            imageLayout={inspectingItem.item.imageLayout || "auto"}
+                            title={inspectingItem.item.name}
+                            titleClassName={RARITY_COLORS[inspectingItem.item.rarity || "none"]}
+                            sourceLabel={inspectingItem.sourceLabel}
+                            onInspectImage={() => {
+                                playItemInspectSound();
+                                setLightboxImage({
+                                    src: inspectingItem.item.imageUrl!,
+                                    title: inspectingItem.item.name
+                                });
+                            }}
+                            onClose={() => setInspectingItem(null)}
+                            badges={
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                                    <span className={`px-2 py-0.5 rounded-full bg-black/25 ${RARITY_COLORS[inspectingItem.item.rarity || "none"]}`}>
+                                        {RARITY_LABELS[inspectingItem.item.rarity || "none"]}
                                     </span>
-                                    <h3
-                                        className={`text-xl font-black break-words ${
-                                            RARITY_COLORS[inspectingItem.item.rarity || "none"]
-                                        }`}
-                                    >
-                                        {inspectingItem.item.name}
-                                    </h3>
+                                    <span className="px-2 py-0.5 rounded-full bg-black/25 text-amber-400">
+                                        {inspectingItem.displayPrice.toFixed(2)} GP
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full bg-black/25 opacity-85">
+                                        {inspectingItem.item.weight || 0} lb
+                                    </span>
+                                    {inspectingItem.item.isAttuned && (
+                                        <span className="px-2 py-0.5 rounded-full bg-panel-active/20 text-[#d8b4fe]">
+                                            需同調
+                                        </span>
+                                    )}
+                                    {inspectingItem.item.isService && (
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                                            無形服務
+                                        </span>
+                                    )}
                                 </div>
-                                <button
-                                    onClick={() => setInspectingItem(null)}
-                                    className="p-1.5 opacity-60 hover:opacity-100 outline-none shrink-0"
-                                >
-                                    <FaXmark className="w-4 h-4" />
-                                </button>
-                            </div>
-
-                            <div className="flex flex-wrap items-center justify-center gap-2 py-2 px-3 mb-3.5 rounded-xl bg-black/25 border border-current/10 text-xs font-bold text-center">
-                                <span className={RARITY_COLORS[inspectingItem.item.rarity || "none"]}>
-                                    稀有度：{RARITY_LABELS[inspectingItem.item.rarity || "none"]}
-                                </span>
-                                <span className="opacity-40">|</span>
-                                <span className="text-amber-400">
-                                    價格：{inspectingItem.displayPrice.toFixed(2)} GP
-                                </span>
-                                <span className="opacity-40">|</span>
-                                <span>
-                                    重量：{inspectingItem.item.weight || 0} lb
-                                </span>
-                                {inspectingItem.item.isAttuned && (
-                                    <>
-                                        <span className="opacity-40">|</span>
-                                        <span className="text-indigo-300">需同調</span>
-                                    </>
-                                )}
-                                {inspectingItem.item.isService && (
-                                    <>
-                                        <span className="opacity-40">|</span>
-                                        <span className="text-amber-300">無形服務</span>
-                                    </>
-                                )}
-                            </div>
-
+                            }
+                        />
+                        <div className="p-5 overflow-y-auto editor-scrollbar flex-1 flex flex-col gap-3">
+                            {inspectingItem.item.grantedStatus?.name && (
+                                <div className="px-3 py-2 rounded-xl bg-panel-active/15 border border-panel-active/40 text-xs font-bold text-[#e9d5ff]">
+                                    購買附加狀態：{formatGrantedStatusSummary(inspectingItem.item.grantedStatus)}
+                                </div>
+                            )}
                             <div className="opacity-95">
                                 <ItemRichTextRenderer
                                     content={inspectingItem.item.description}
@@ -2329,6 +2427,311 @@ export default function ShopModal() {
                                             <FaStar className="w-3 h-3" /> 主打
                                         </button>
                                     </div>
+
+                                    {/* Timed Status / Buff Link for Buyer */}
+                                    <div className="rounded-xl bg-panel-base/80 border border-panel-inactive/70 p-2.5 flex flex-col gap-2">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-xs font-bold text-[#d8b4fe]">購買附帶限時狀態</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    playClickSound();
+                                                    if (formItem.grantedStatus) {
+                                                        setFormItem({ ...formItem, grantedStatus: undefined });
+                                                    } else {
+                                                        setFormItem({
+                                                            ...formItem,
+                                                            grantedStatus: {
+                                                                name: formItem.name?.trim() || "商店加成",
+                                                                duration: 60,
+                                                                unit: "minute",
+                                                                tone: "buff",
+                                                                effects: {
+                                                                    rollEffects: [{ target: "all_d20", flatBonus: 0, rollMode: "none" }],
+                                                                    tempHp: 0,
+                                                                    acMod: 0
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                }}
+                                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border outline-none ${
+                                                    formItem.grantedStatus
+                                                        ? "bg-panel-active/25 border-panel-active text-white"
+                                                        : "bg-panel-inactive/60 border-transparent text-gray-400 hover:text-white"
+                                                }`}
+                                            >
+                                                {formItem.grantedStatus ? "已啟用" : "未啟用"}
+                                            </button>
+                                        </div>
+
+                                        {formItem.grantedStatus && (() => {
+                                            const gs = formItem.grantedStatus;
+                                            const eff = gs.effects || {};
+                                            const rollList = Array.isArray(eff.rollEffects) ? eff.rollEffects : [];
+                                            const patchGs = (patch: Partial<GrantedStatusConfig>) =>
+                                                setFormItem({ ...formItem, grantedStatus: { ...gs, ...patch } });
+                                            const updateRollList = (nextList: typeof rollList) =>
+                                                patchGs({ effects: { ...eff, rollEffects: nextList } });
+
+                                            return (
+                                                <div className="flex flex-col gap-2 pt-1.5 border-t border-white/10">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <input
+                                                            type="text"
+                                                            value={gs.name}
+                                                            onChange={(e) => patchGs({ name: e.target.value })}
+                                                            placeholder="狀態名稱"
+                                                            className="flex-1 min-w-0 bg-panel-content text-xs font-bold text-white rounded-full px-3 py-1.5 outline-none border border-white/10 focus:border-panel-active"
+                                                        />
+                                                        <div className="flex items-center bg-panel-content rounded-full border border-white/10 overflow-hidden shrink-0">
+                                                            <input
+                                                                type="number"
+                                                                min={0}
+                                                                value={gs.duration}
+                                                                onChange={(e) => patchGs({ duration: Math.max(0, Number(e.target.value) || 0) })}
+                                                                title="0 為常駐"
+                                                                className="w-11 bg-transparent text-xs font-bold text-center text-white outline-none py-1.5"
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => patchGs({ unit: gs.unit === "round" ? "minute" : "round" })}
+                                                                className="px-2 py-1.5 text-[10px] font-bold bg-panel-inactive text-[#d8b4fe] shrink-0"
+                                                            >
+                                                                {gs.duration === 0 ? "常駐" : gs.unit === "round" ? "輪" : "分"}
+                                                            </button>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => patchGs({ tone: gs.tone === "debuff" ? "buff" : "debuff" })}
+                                                            className={`px-2.5 py-1.5 rounded-full text-[10px] font-bold shrink-0 outline-none ${
+                                                                gs.tone === "debuff"
+                                                                    ? "bg-rose-500/25 text-rose-300"
+                                                                    : "bg-emerald-500/20 text-emerald-300"
+                                                            }`}
+                                                        >
+                                                            {gs.tone === "debuff" ? "減益" : "增益"}
+                                                        </button>
+                                                    </div>
+
+                                                    {/* Multi-rule granular roll modifiers matching Character Sheet Action design */}
+                                                    <div className="flex flex-col gap-1.5">
+                                                        {rollList.map((re, idx) => {
+                                                            const isSkill = re.target.startsWith("skill_");
+                                                            const isSave = re.target.startsWith("save_");
+                                                            const isCheck = re.target.startsWith("check_");
+                                                            const kindVal = isSkill
+                                                                ? "specific_skill"
+                                                                : isSave
+                                                                ? "specific_save"
+                                                                : isCheck
+                                                                ? "specific_check"
+                                                                : re.target || "all_d20";
+                                                            const subVal = isSkill
+                                                                ? re.target.slice(6)
+                                                                : isSave
+                                                                ? re.target.slice(5)
+                                                                : isCheck
+                                                                ? re.target.slice(6)
+                                                                : "";
+                                                            const isDamage =
+                                                                kindVal === "damage" ||
+                                                                kindVal === "melee_damage" ||
+                                                                kindVal === "ranged_damage";
+                                                            const nextMode: "none" | "advantage" | "disadvantage" =
+                                                                (re.rollMode || "none") === "none"
+                                                                    ? "advantage"
+                                                                    : re.rollMode === "advantage"
+                                                                    ? "disadvantage"
+                                                                    : "none";
+
+                                                            return (
+                                                                <div
+                                                                    key={idx}
+                                                                    className="p-2 rounded-2xl bg-panel-content/90 border border-white/10 flex flex-col gap-1.5"
+                                                                >
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <div className="flex-1 min-w-0">
+                                                                            <StorySelect
+                                                                                value={kindVal}
+                                                                                options={SHOP_EFFECT_KIND_OPTIONS}
+                                                                                variant="subtle"
+                                                                                minMenuWidth={155}
+                                                                                onChange={(val) => {
+                                                                                    const nextTarget =
+                                                                                        val === "specific_skill"
+                                                                                            ? "skill_perception"
+                                                                                            : val === "specific_save"
+                                                                                            ? "save_dex"
+                                                                                            : val === "specific_check"
+                                                                                            ? "check_str"
+                                                                                            : val;
+                                                                                    updateRollList(
+                                                                                        rollList.map((x, i) =>
+                                                                                            i === idx ? { ...x, target: nextTarget } : x
+                                                                                        )
+                                                                                    );
+                                                                                }}
+                                                                            />
+                                                                        </div>
+                                                                        <input
+                                                                            type="number"
+                                                                            placeholder="加值"
+                                                                            value={re.flatBonus || ""}
+                                                                            onChange={(e) =>
+                                                                                updateRollList(
+                                                                                    rollList.map((x, i) =>
+                                                                                        i === idx
+                                                                                            ? { ...x, flatBonus: Number(e.target.value) || 0 }
+                                                                                            : x
+                                                                                    )
+                                                                                )
+                                                                            }
+                                                                            className="w-12 h-7 rounded-full bg-panel-base text-center text-xs font-bold text-white outline-none"
+                                                                        />
+                                                                        <input
+                                                                            type="text"
+                                                                            placeholder="1d4"
+                                                                            value={re.bonusDice || ""}
+                                                                            onChange={(e) =>
+                                                                                updateRollList(
+                                                                                    rollList.map((x, i) =>
+                                                                                        i === idx ? { ...x, bonusDice: e.target.value } : x
+                                                                                    )
+                                                                                )
+                                                                            }
+                                                                            className="w-14 h-7 rounded-full bg-panel-base text-center text-[11px] font-bold text-[#d8b4fe] outline-none"
+                                                                        />
+                                                                        {!isDamage && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() =>
+                                                                                    updateRollList(
+                                                                                        rollList.map((x, i) =>
+                                                                                            i === idx ? { ...x, rollMode: nextMode } : x
+                                                                                        )
+                                                                                    )
+                                                                                }
+                                                                                className={`w-7 h-7 rounded-full text-[11px] font-black shrink-0 outline-none ${
+                                                                                    re.rollMode === "advantage"
+                                                                                        ? "bg-emerald-500/25 text-emerald-300"
+                                                                                        : re.rollMode === "disadvantage"
+                                                                                        ? "bg-rose-500/25 text-rose-300"
+                                                                                        : "bg-panel-base text-gray-300"
+                                                                                }`}
+                                                                            >
+                                                                                {re.rollMode === "advantage"
+                                                                                    ? "優"
+                                                                                    : re.rollMode === "disadvantage"
+                                                                                    ? "劣"
+                                                                                    : "無"}
+                                                                            </button>
+                                                                        )}
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => updateRollList(rollList.filter((_, i) => i !== idx))}
+                                                                            className="p-1 text-gray-400 hover:text-rose-400 outline-none shrink-0"
+                                                                        >
+                                                                            <FaTrash className="w-3 h-3" />
+                                                                        </button>
+                                                                    </div>
+
+                                                                    {isSkill && (
+                                                                        <StorySelect
+                                                                            value={subVal || "perception"}
+                                                                            options={SHOP_SKILL_OPTIONS}
+                                                                            variant="subtle"
+                                                                            minMenuWidth={140}
+                                                                            onChange={(sk) =>
+                                                                                updateRollList(
+                                                                                    rollList.map((x, i) =>
+                                                                                        i === idx ? { ...x, target: `skill_${sk}` } : x
+                                                                                    )
+                                                                                )
+                                                                            }
+                                                                        />
+                                                                    )}
+
+                                                                    {(isSave || isCheck) && (
+                                                                        <StorySelect
+                                                                            value={subVal || "dex"}
+                                                                            options={SHOP_ABILITY_OPTIONS}
+                                                                            variant="subtle"
+                                                                            minMenuWidth={120}
+                                                                            onChange={(ab) =>
+                                                                                updateRollList(
+                                                                                    rollList.map((x, i) =>
+                                                                                        i === idx
+                                                                                            ? {
+                                                                                                  ...x,
+                                                                                                  target: isSave ? `save_${ab}` : `check_${ab}`
+                                                                                              }
+                                                                                            : x
+                                                                                    )
+                                                                                )
+                                                                            }
+                                                                        />
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                playClickSound();
+                                                                updateRollList([
+                                                                    ...rollList,
+                                                                    { target: "skill_perception", flatBonus: 1, bonusDice: "", rollMode: "none" }
+                                                                ]);
+                                                            }}
+                                                            className="w-full py-1.5 rounded-full border border-dashed border-[#bb99ff]/45 text-[11px] font-bold text-[#d8b4fe] hover:bg-[#bb99ff]/15 outline-none transition-colors"
+                                                        >
+                                                            + 新增檢定／攻擊／技能加成
+                                                        </button>
+                                                    </div>
+
+                                                    <div className="grid grid-cols-3 gap-1.5">
+                                                        <label className="flex flex-col bg-panel-content rounded-xl px-2 py-1">
+                                                            <span className="text-[9px] text-gray-400 font-bold">臨時HP</span>
+                                                            <input
+                                                                type="number"
+                                                                min={0}
+                                                                value={eff.tempHp ?? 0}
+                                                                onChange={(e) =>
+                                                                    patchGs({ effects: { ...eff, tempHp: Math.max(0, Number(e.target.value) || 0) } })
+                                                                }
+                                                                className="bg-transparent text-xs font-bold text-amber-300 outline-none"
+                                                            />
+                                                        </label>
+                                                        <label className="flex flex-col bg-panel-content rounded-xl px-2 py-1">
+                                                            <span className="text-[9px] text-gray-400 font-bold">AC調整</span>
+                                                            <input
+                                                                type="number"
+                                                                value={eff.acMod ?? 0}
+                                                                onChange={(e) =>
+                                                                    patchGs({ effects: { ...eff, acMod: Number(e.target.value) || 0 } })
+                                                                }
+                                                                className="bg-transparent text-xs font-bold text-emerald-300 outline-none"
+                                                            />
+                                                        </label>
+                                                        <label className="flex flex-col bg-panel-content rounded-xl px-2 py-1">
+                                                            <span className="text-[9px] text-gray-400 font-bold">速度(呎)</span>
+                                                            <input
+                                                                type="number"
+                                                                step={5}
+                                                                value={eff.speedMod ?? 0}
+                                                                onChange={(e) =>
+                                                                    patchGs({ effects: { ...eff, speedMod: Number(e.target.value) || 0 } })
+                                                                }
+                                                                className="bg-transparent text-xs font-bold text-sky-300 outline-none"
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
+                                    </div>
                                 </div>
                             )}
 
@@ -2367,14 +2770,40 @@ export default function ShopModal() {
                                     </div>
 
                                     {formItem.imageUrl ? (
-                                        <ImageCropper
-                                            src={formItem.imageUrl}
-                                            crop={formItem.imageCrop}
-                                            aspectClassName="h-48"
-                                            onChange={(nextCrop) =>
-                                                setFormItem({ ...formItem, imageCrop: nextCrop })
-                                            }
-                                        />
+                                        <>
+                                            <div className="grid grid-cols-3 gap-1 bg-panel-base p-1 rounded-xl">
+                                                {(
+                                                    [
+                                                        { id: "auto", label: "自動判斷" },
+                                                        { id: "icon", label: "左側圖示" },
+                                                        { id: "banner", label: "完整預覽" }
+                                                    ] as Array<{ id: ItemImageLayout; label: string }>
+                                                ).map(opt => (
+                                                    <button
+                                                        key={opt.id}
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setFormItem({ ...formItem, imageLayout: opt.id })
+                                                        }
+                                                        className={`py-1 rounded-lg text-[11px] font-bold outline-none transition-colors ${
+                                                            (formItem.imageLayout || "auto") === opt.id
+                                                                ? "bg-panel-active text-white"
+                                                                : "text-gray-400 hover:text-white"
+                                                        }`}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <ImageCropper
+                                                src={formItem.imageUrl}
+                                                crop={formItem.imageCrop}
+                                                aspectClassName="h-44"
+                                                onChange={(nextCrop) =>
+                                                    setFormItem({ ...formItem, imageCrop: nextCrop })
+                                                }
+                                            />
+                                        </>
                                     ) : (
                                         <div className="w-full h-48 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
                                             <FaImage className="w-6 h-6 opacity-40" />

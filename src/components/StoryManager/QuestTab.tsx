@@ -19,10 +19,10 @@ import {
     FaTowerBroadcast,
     FaCompass
 } from "react-icons/fa6";
-import { Quest, QuestCategory, KeywordItem, QuestStatus } from "./types";
+import { Quest, QuestCategory, KeywordItem, QuestStatus, ItemImageLayout } from "./types";
 import { useStoryData } from "./store";
 import { LEGACY_THEMES } from "./constants";
-import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, openGlobalImageViewer } from "./ImageCropper";
+import { ImageCropper, CroppedImage, AdaptiveItemDetailHeader, DEFAULT_IMAGE_CROP, openGlobalImageViewer } from "./ImageCropper";
 import { StorySelect, StorySelectOption, ThemeSwatchPicker } from "./StoryDropdown";
 
 const STATUS_CONFIG: Record<QuestStatus, { label: string; badgeClass: string; dotColor?: string }> = {
@@ -351,6 +351,7 @@ export default function QuestTab() {
             description: keywordForm.description || "",
             imageUrl: keywordForm.imageUrl || "",
             imageCrop: keywordForm.imageCrop || { ...DEFAULT_IMAGE_CROP },
+            imageLayout: keywordForm.imageLayout || "auto",
             themeId: keywordForm.themeId || "standard",
             isVisible: keywordForm.isVisible ?? true,
             revealedSecrets: [],
@@ -612,12 +613,14 @@ export default function QuestTab() {
                                         className="group relative flex items-center gap-3 p-3 rounded-xl border shadow-sm cursor-pointer transition-all hover:brightness-105 font-serif"
                                     >
                                         {item.imageUrl && (
-                                            <CroppedImage
-                                                src={item.imageUrl}
-                                                alt={item.keyword}
-                                                crop={item.imageCrop}
-                                                containerClassName="w-12 h-12 rounded-xl shrink-0 border border-black/20"
-                                            />
+                                            <div className="w-12 h-12 shrink-0 flex items-center justify-center">
+                                                <img
+                                                    src={item.imageUrl}
+                                                    alt={item.keyword}
+                                                    draggable={false}
+                                                    className="max-w-full max-h-full w-auto h-auto object-contain select-none"
+                                                />
+                                            </div>
                                         )}
                                         <div className="flex-1 min-w-0">
                                             <div className="flex items-baseline gap-2">
@@ -945,71 +948,60 @@ export default function QuestTab() {
                                 color: modalTheme.text,
                                 borderColor: modalTheme.border || "rgba(255, 255, 255, 0.15)"
                             }}
-                            className="w-full max-w-[380px] max-h-[82vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-serif animate-in zoom-in-95 duration-200"
+                            className="w-full max-w-[390px] max-h-[84vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-serif animate-in zoom-in-95 duration-200"
                         >
-                            {activeKeywordModal.imageUrl && (
-                                <CroppedImage
-                                    src={activeKeywordModal.imageUrl}
-                                    alt={activeKeywordModal.keyword}
-                                    crop={activeKeywordModal.imageCrop}
-                                    title="點擊檢視完整圖片"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        openGlobalImageViewer(
-                                            activeKeywordModal.imageUrl!,
-                                            activeKeywordModal.keyword
-                                        );
-                                    }}
-                                    containerClassName="w-full h-52 bg-black/20 border-b border-black/15 shrink-0"
-                                />
-                            )}
-                            <div className="p-5 overflow-y-auto editor-scrollbar flex-1">
-                                <div className="flex items-start justify-between gap-2 border-b border-current/20 pb-2.5 mb-3">
-                                    <div className="flex items-start gap-2 min-w-0">
-                                        {keywordHistory.length > 0 && (
-                                            <button
-                                                onClick={handleBackKeyword}
-                                                title="返回上一頁"
-                                                className="mt-1 p-1.5 rounded-full bg-black/10 hover:bg-black/20 outline-none shrink-0 transition-colors"
-                                            >
-                                                <FaArrowLeft className="w-3.5 h-3.5" />
-                                            </button>
-                                        )}
-                                        <div className="min-w-0">
-                                            <h3 className="text-xl font-black tracking-wide break-words">
-                                                {activeKeywordModal.keyword}
-                                            </h3>
-                                            {activeKeywordModal.subtitle && (
-                                                <span className="inline-block text-xs font-bold opacity-75 mt-0.5">
-                                                    {activeKeywordModal.subtitle}
-                                                </span>
-                                            )}
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                        {isGM && (
-                                            <button
-                                                onClick={() => {
-                                                    playClickSound();
-                                                    broadcastKeyword(activeKeywordModal.id);
-                                                }}
-                                                title="推送此情報卡給所有玩家"
-                                                className="p-1.5 opacity-70 hover:opacity-100 outline-none"
-                                            >
-                                                <FaTowerBroadcast className="w-4 h-4" />
-                                            </button>
-                                        )}
+                            <AdaptiveItemDetailHeader
+                                imageUrl={activeKeywordModal.imageUrl}
+                                imageLayout={activeKeywordModal.imageLayout || "auto"}
+                                title={activeKeywordModal.keyword}
+                                titleClassName="tracking-wide"
+                                badges={
+                                    activeKeywordModal.subtitle ? (
+                                        <span className="inline-block text-xs font-bold opacity-75">
+                                            {activeKeywordModal.subtitle}
+                                        </span>
+                                    ) : undefined
+                                }
+                                leftAction={
+                                    keywordHistory.length > 0 ? (
+                                        <button
+                                            onClick={handleBackKeyword}
+                                            title="返回上一頁"
+                                            className="p-1.5 rounded-full bg-black/10 hover:bg-black/20 outline-none shrink-0 transition-colors"
+                                        >
+                                            <FaArrowLeft className="w-3.5 h-3.5" />
+                                        </button>
+                                    ) : undefined
+                                }
+                                extraActions={
+                                    isGM ? (
                                         <button
                                             onClick={() => {
-                                                setActiveKeywordModal(null);
-                                                setKeywordHistory([]);
+                                                playClickSound();
+                                                broadcastKeyword(activeKeywordModal.id);
                                             }}
-                                            className="p-1.5 opacity-60 hover:opacity-100 outline-none"
+                                            title="推送此情報卡給所有玩家"
+                                            className="p-1.5 opacity-70 hover:opacity-100 outline-none"
                                         >
-                                            <FaXmark className="w-4 h-4" />
+                                            <FaTowerBroadcast className="w-4 h-4" />
                                         </button>
-                                    </div>
-                                </div>
+                                    ) : undefined
+                                }
+                                onInspectImage={
+                                    activeKeywordModal.imageUrl
+                                        ? () =>
+                                              openGlobalImageViewer(
+                                                  activeKeywordModal.imageUrl!,
+                                                  activeKeywordModal.keyword
+                                              )
+                                        : undefined
+                                }
+                                onClose={() => {
+                                    setActiveKeywordModal(null);
+                                    setKeywordHistory([]);
+                                }}
+                            />
+                            <div className="p-5 overflow-y-auto editor-scrollbar flex-1">
                                 <div className="text-[16px] leading-relaxed whitespace-pre-wrap break-words opacity-95">
                                     {activeKeywordModal.description
                                         ? renderFormattedText(activeKeywordModal.description, modalAccent, {
@@ -1336,14 +1328,41 @@ export default function QuestTab() {
                                     </div>
 
                                     {keywordForm.imageUrl ? (
-                                        <ImageCropper
-                                            src={keywordForm.imageUrl}
-                                            crop={keywordForm.imageCrop}
-                                            aspectClassName="h-48"
-                                            onChange={(nextCrop) =>
-                                                setKeywordForm({ ...keywordForm, imageCrop: nextCrop })
-                                            }
-                                        />
+                                        <div className="flex flex-col gap-2">
+                                            <div className="w-full h-44 rounded-xl bg-panel-content/80 flex items-center justify-center p-2 overflow-hidden">
+                                                <img
+                                                    src={keywordForm.imageUrl}
+                                                    alt={keywordForm.keyword || "詞條預覽"}
+                                                    draggable={false}
+                                                    className="max-w-full max-h-full w-auto h-auto object-contain select-none"
+                                                />
+                                            </div>
+                                            <div className="grid grid-cols-3 gap-1 bg-panel-content p-1 rounded-xl">
+                                                {(
+                                                    [
+                                                        { id: "auto", label: "自動判斷" },
+                                                        { id: "icon", label: "左側圖示" },
+                                                        { id: "banner", label: "完整橫幅" }
+                                                    ] as Array<{ id: ItemImageLayout; label: string }>
+                                                ).map(opt => (
+                                                    <button
+                                                        key={opt.id}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            playClickSound();
+                                                            setKeywordForm({ ...keywordForm, imageLayout: opt.id });
+                                                        }}
+                                                        className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors outline-none ${
+                                                            (keywordForm.imageLayout || "auto") === opt.id
+                                                                ? "bg-panel-active text-white"
+                                                                : "text-gray-400 hover:text-white"
+                                                        }`}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
                                     ) : (
                                         <div className="w-full h-48 rounded-xl bg-panel-content border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
                                             <FaImage className="w-6 h-6 opacity-40" />

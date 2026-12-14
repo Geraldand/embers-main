@@ -601,7 +601,7 @@ function GlossaryFloatingCard({
                                             playClick();
                                             onJumpEntry(target);
                                         }}
-                                        className="text-sky-300 font-black hover:brightness-125 outline-none"
+                                        className="text-[#bb99ff] font-black hover:brightness-125 outline-none"
                                     >
                                         {tk}
                                     </button>
@@ -766,7 +766,7 @@ export function ItemRichTextRenderer({
                 );
             }}
             className={`inline font-black no-underline transition-all outline-none cursor-pointer hover:brightness-125 ${
-                explicit ? "text-[#c4b5fd]" : "text-sky-300"
+                explicit ? "text-[#c4b5fd]" : "text-[#bb99ff]"
             }`}
         >
             {displayText}
@@ -821,7 +821,7 @@ export function ItemRichTextRenderer({
                     return renderKeyword(entry, part, `${keyPrefix}-bk-${idx}`, true);
                 }
                 return (
-                    <span key={`${keyPrefix}-bkm-${idx}`} className="font-black text-sky-300">
+                    <span key={`${keyPrefix}-bkm-${idx}`} className="font-black text-[#bb99ff]">
                         {part}
                     </span>
                 );

@@ -33,7 +33,7 @@ import {
     FaMap,
     FaLocationDot
 } from "react-icons/fa6";
-import { LootSource, LootItem, LootMapPin } from "../components/StoryManager/types";
+import { LootSource, LootItem, LootMapPin, ItemImageLayout } from "../components/StoryManager/types";
 import { useStoryData } from "../components/StoryManager/store";
 import {
     LEGACY_THEMES,
@@ -56,6 +56,7 @@ import {
 import {
     ImageCropper,
     CroppedImage,
+    AdaptiveItemDetailHeader,
     DEFAULT_IMAGE_CROP,
     LightboxOverlay
 } from "../components/StoryManager/ImageCropper";
@@ -1378,6 +1379,7 @@ export default function LootModal() {
             description: formItem.description || "",
             imageUrl: formItem.imageUrl || "",
             imageCrop: formItem.imageCrop || { ...DEFAULT_IMAGE_CROP },
+            imageLayout: formItem.imageLayout || "auto",
             pinId: formItem.pinId || undefined,
             subCategory: formItem.subCategory || "",
             weight: Number(formItem.weight) || 0,
@@ -2170,7 +2172,8 @@ export default function LootModal() {
                                                     src={item.imageUrl}
                                                     alt={item.name}
                                                     crop={item.imageCrop}
-                                                    containerClassName="w-10 h-10 sm:w-11 sm:h-11 rounded-lg shrink-0 border border-white/15 bg-black/25"
+                                                    objectFit="contain"
+                                                    containerClassName="w-10 h-10 sm:w-11 sm:h-11 shrink-0"
                                                 />
                                             )}
 
@@ -2628,7 +2631,8 @@ export default function LootModal() {
                                                             src={invItem.imageUrl}
                                                             alt={invItem.name}
                                                             crop={invItem.imageCrop}
-                                                            containerClassName="w-9 h-9 rounded-lg shrink-0 border border-white/15 bg-black/25"
+                                                            objectFit="contain"
+                                                            containerClassName="w-9 h-9 shrink-0"
                                                         />
                                                     )}
                                                     <div className="min-w-0 flex-1">
@@ -3181,67 +3185,42 @@ export default function LootModal() {
                             color: themeObj.text,
                             borderColor: themeObj.border || "rgba(255,255,255,0.2)"
                         }}
-                        className="w-full max-w-[400px] max-h-[82vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden"
+                        className="w-full max-w-[430px] max-h-[84vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden"
                     >
-                        {inspectingItem.item.imageUrl && (
-                            <CroppedImage
-                                src={inspectingItem.item.imageUrl}
-                                alt={inspectingItem.item.name}
-                                crop={inspectingItem.item.imageCrop}
-                                title="點擊檢視完整圖片"
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    playItemInspectSound();
-                                    setLightboxImage({
-                                        src: inspectingItem.item.imageUrl!,
-                                        title: inspectingItem.item.name
-                                    });
-                                }}
-                                containerClassName="w-full h-56 bg-black/30 border-b border-current/15 shrink-0"
-                            />
-                        )}
-                        <div className="p-5 overflow-y-auto editor-scrollbar flex-1">
-                            <div className="flex items-start justify-between gap-2 border-b border-current/15 pb-3 mb-3">
-                                <div className="min-w-0 flex-1">
-                                    <span className="text-[11px] font-bold opacity-70 block mb-0.5">
-                                        {inspectingItem.sourceLabel}
+                        <AdaptiveItemDetailHeader
+                            imageUrl={inspectingItem.item.imageUrl}
+                            imageLayout={inspectingItem.item.imageLayout || "auto"}
+                            title={inspectingItem.item.name}
+                            titleClassName={RARITY_COLORS[inspectingItem.item.rarity || "none"]}
+                            sourceLabel={inspectingItem.sourceLabel}
+                            onInspectImage={() => {
+                                playItemInspectSound();
+                                setLightboxImage({
+                                    src: inspectingItem.item.imageUrl!,
+                                    title: inspectingItem.item.name
+                                });
+                            }}
+                            onClose={() => setInspectingItem(null)}
+                            badges={
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                                    <span className={`px-2 py-0.5 rounded-full bg-black/25 ${RARITY_COLORS[inspectingItem.item.rarity || "none"]}`}>
+                                        {RARITY_LABELS[inspectingItem.item.rarity || "none"]}
                                     </span>
-                                    <h3
-                                        className={`text-xl font-black break-words ${
-                                            RARITY_COLORS[inspectingItem.item.rarity || "none"]
-                                        }`}
-                                    >
-                                        {inspectingItem.item.name}
-                                    </h3>
+                                    <span className="px-2 py-0.5 rounded-full bg-black/25 text-amber-400">
+                                        {Number(inspectingItem.item.cost || 0).toFixed(2)} GP
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full bg-black/25 opacity-85">
+                                        {inspectingItem.item.weight || 0} lb
+                                    </span>
+                                    {inspectingItem.item.isCurrency && (
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                                            貨幣袋
+                                        </span>
+                                    )}
                                 </div>
-                                <button
-                                    onClick={() => setInspectingItem(null)}
-                                    className="p-1.5 opacity-60 hover:opacity-100 outline-none shrink-0"
-                                >
-                                    <FaXmark className="w-4 h-4" />
-                                </button>
-                            </div>
-
-                            <div className="flex flex-wrap items-center justify-center gap-2 py-2 px-3 mb-3.5 rounded-xl bg-black/25 border border-current/10 text-xs font-bold text-center">
-                                <span className={RARITY_COLORS[inspectingItem.item.rarity || "none"]}>
-                                    稀有度：{RARITY_LABELS[inspectingItem.item.rarity || "none"]}
-                                </span>
-                                <span className="opacity-40">|</span>
-                                <span className="text-amber-400">
-                                    價值：{Number(inspectingItem.item.cost || 0).toFixed(2)} GP
-                                </span>
-                                <span className="opacity-40">|</span>
-                                <span>
-                                    重量：{inspectingItem.item.weight || 0} lb
-                                </span>
-                                {inspectingItem.item.isCurrency && (
-                                    <>
-                                        <span className="opacity-40">|</span>
-                                        <span className="text-amber-300">貨幣袋</span>
-                                    </>
-                                )}
-                            </div>
-
+                            }
+                        />
+                        <div className="p-5 overflow-y-auto editor-scrollbar flex-1">
                             <div className="opacity-95">
                                 <ItemRichTextRenderer
                                     content={inspectingItem.item.description}
@@ -3445,14 +3424,40 @@ export default function LootModal() {
                                     </div>
 
                                     {formItem.imageUrl ? (
-                                        <ImageCropper
-                                            src={formItem.imageUrl}
-                                            crop={formItem.imageCrop}
-                                            aspectClassName="h-48"
-                                            onChange={(nextCrop) =>
-                                                setFormItem({ ...formItem, imageCrop: nextCrop })
-                                            }
-                                        />
+                                        <>
+                                            <div className="grid grid-cols-3 gap-1 bg-panel-base p-1 rounded-xl">
+                                                {(
+                                                    [
+                                                        { id: "auto", label: "自動判斷" },
+                                                        { id: "icon", label: "左側圖示" },
+                                                        { id: "banner", label: "完整預覽" }
+                                                    ] as Array<{ id: ItemImageLayout; label: string }>
+                                                ).map(opt => (
+                                                    <button
+                                                        key={opt.id}
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setFormItem({ ...formItem, imageLayout: opt.id })
+                                                        }
+                                                        className={`py-1 rounded-lg text-[11px] font-bold outline-none transition-colors ${
+                                                            (formItem.imageLayout || "auto") === opt.id
+                                                                ? "bg-panel-active text-white"
+                                                                : "text-gray-400 hover:text-white"
+                                                        }`}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <ImageCropper
+                                                src={formItem.imageUrl}
+                                                crop={formItem.imageCrop}
+                                                aspectClassName="h-44"
+                                                onChange={(nextCrop) =>
+                                                    setFormItem({ ...formItem, imageCrop: nextCrop })
+                                                }
+                                            />
+                                        </>
                                     ) : (
                                         <div className="w-full h-48 rounded-xl bg-panel-base border border-dashed border-panel-inactive flex flex-col items-center justify-center text-gray-500 text-xs font-bold gap-2">
                                             <FaImage className="w-6 h-6 opacity-40" />

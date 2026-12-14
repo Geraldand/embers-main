@@ -47,6 +47,7 @@ import {
 import {
     ImageCropper,
     CroppedImage,
+    AdaptiveItemDetailHeader,
     DEFAULT_IMAGE_CROP,
     LightboxOverlay
 } from "../components/StoryManager/ImageCropper";
@@ -1678,61 +1679,51 @@ export default function LegacyReaderModal() {
                                 color: kwTheme.text,
                                 borderColor: kwTheme.border || "rgba(255,255,255,0.2)"
                             }}
-                            className="w-full max-w-[380px] max-h-[82vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-serif"
+                            className="w-full max-w-[390px] max-h-[84vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-serif"
                         >
-                            {activeKeywordModal.imageUrl && (
-                                <CroppedImage
-                                    src={activeKeywordModal.imageUrl}
-                                    alt={activeKeywordModal.keyword}
-                                    crop={activeKeywordModal.imageCrop}
-                                    title="點擊檢視完整圖片"
-                                    onClick={() => {
-                                        playQuestCheckSound();
-                                        setLightboxImage({
-                                            src: activeKeywordModal.imageUrl!,
-                                            title: activeKeywordModal.keyword
-                                        });
-                                    }}
-                                    containerClassName="w-full h-52 bg-black/25 border-b border-current/15 shrink-0"
-                                />
-                            )}
+                            <AdaptiveItemDetailHeader
+                                imageUrl={activeKeywordModal.imageUrl}
+                                imageLayout={activeKeywordModal.imageLayout || "auto"}
+                                title={activeKeywordModal.keyword}
+                                badges={
+                                    activeKeywordModal.subtitle ? (
+                                        <span className="inline-block text-xs font-bold opacity-75">
+                                            {activeKeywordModal.subtitle}
+                                        </span>
+                                    ) : undefined
+                                }
+                                leftAction={
+                                    keywordHistory.length > 0 ? (
+                                        <button
+                                            onClick={() => {
+                                                playClickSound();
+                                                const prev = keywordHistory[keywordHistory.length - 1];
+                                                setKeywordHistory(h => h.slice(0, -1));
+                                                setActiveKeywordModal(prev);
+                                            }}
+                                            className="p-1.5 rounded-full bg-black/10 hover:bg-black/20 outline-none shrink-0"
+                                        >
+                                            <FaArrowLeft className="w-3.5 h-3.5" />
+                                        </button>
+                                    ) : undefined
+                                }
+                                onInspectImage={
+                                    activeKeywordModal.imageUrl
+                                        ? () => {
+                                              playQuestCheckSound();
+                                              setLightboxImage({
+                                                  src: activeKeywordModal.imageUrl!,
+                                                  title: activeKeywordModal.keyword
+                                              });
+                                          }
+                                        : undefined
+                                }
+                                onClose={() => {
+                                    setActiveKeywordModal(null);
+                                    setKeywordHistory([]);
+                                }}
+                            />
                             <div className="p-5 overflow-y-auto no-scrollbar flex-1">
-                                <div className="flex items-start justify-between gap-2 border-b border-current/20 pb-2.5 mb-3">
-                                    <div className="flex items-start gap-2 min-w-0">
-                                        {keywordHistory.length > 0 && (
-                                            <button
-                                                onClick={() => {
-                                                    playClickSound();
-                                                    const prev = keywordHistory[keywordHistory.length - 1];
-                                                    setKeywordHistory(h => h.slice(0, -1));
-                                                    setActiveKeywordModal(prev);
-                                                }}
-                                                className="mt-1 p-1.5 rounded-full bg-black/10 hover:bg-black/20 outline-none shrink-0"
-                                            >
-                                                <FaArrowLeft className="w-3.5 h-3.5" />
-                                            </button>
-                                        )}
-                                        <div className="min-w-0">
-                                            <h3 className="text-xl font-black break-words">
-                                                {activeKeywordModal.keyword}
-                                            </h3>
-                                            {activeKeywordModal.subtitle && (
-                                                <span className="inline-block text-xs font-bold opacity-75 mt-0.5">
-                                                    {activeKeywordModal.subtitle}
-                                                </span>
-                                            )}
-                                        </div>
-                                    </div>
-                                    <button
-                                        onClick={() => {
-                                            setActiveKeywordModal(null);
-                                            setKeywordHistory([]);
-                                        }}
-                                        className="p-1.5 opacity-60 hover:opacity-100 outline-none shrink-0"
-                                    >
-                                        <FaXmark className="w-4 h-4" />
-                                    </button>
-                                </div>
                                 <div className="text-[16px] leading-relaxed whitespace-pre-wrap break-words opacity-95">
                                     {activeKeywordModal.description
                                         ? renderInlineNodes(

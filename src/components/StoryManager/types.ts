@@ -35,6 +35,7 @@ export interface KeywordItem {
     description: string;
     imageUrl?: string;
     imageCrop?: ImageCrop;
+    imageLayout?: ItemImageLayout;
     themeId?: string;
     isVisible?: boolean;
     revealedSecrets?: string[];
@@ -53,12 +54,38 @@ export interface Recap {
     createdAt: number;
 }
 
+export type ItemImageLayout = "auto" | "icon" | "banner";
+
+export interface StatusRollEffect {
+    target: string;
+    flatBonus?: number;
+    bonusDice?: string;
+    rollMode?: "advantage" | "disadvantage" | "none";
+}
+
+export interface StatusMechanicalEffects {
+    rollEffects?: StatusRollEffect[];
+    acMod?: number;
+    speedMod?: number;
+    tempHp?: number;
+}
+
+export interface GrantedStatusConfig {
+    name: string;
+    duration: number;
+    unit: "round" | "minute";
+    tone?: "buff" | "debuff" | "neutral";
+    description?: string;
+    effects?: StatusMechanicalEffects;
+}
+
 export interface ShopItem {
     id: string;
     name: string;
     description: string;
     imageUrl?: string;
     imageCrop?: ImageCrop;
+    imageLayout?: ItemImageLayout;
     weight: number;
     cost: number;
     rarity: string;
@@ -70,6 +97,8 @@ export interface ShopItem {
     isService?: boolean;
     // Highlight item as shop signature or daily special
     isFeatured?: boolean;
+    // Optional timed buff/status automatically granted to buyer's character token
+    grantedStatus?: GrantedStatusConfig;
 }
 
 export interface ShopkeeperDialogue {

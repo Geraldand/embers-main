@@ -2,7 +2,50 @@
 import { useState, useRef, useEffect } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import { FaArrowsRotate, FaMagnifyingGlassPlus, FaMagnifyingGlassMinus, FaXmark } from "react-icons/fa6";
-import { ImageCrop } from "./types";
+import { ImageCrop, ItemImageLayout } from "./types";
+
+const imageAspectCache = new Map<string, number>();
+
+export function useResolvedItemImageMode(
+    src?: string,
+    layout: ItemImageLayout = "auto"
+): "icon" | "banner" {
+    const [detected, setDetected] = useState<"icon" | "banner">(() => {
+        if (layout === "icon" || layout === "banner") return layout;
+        if (src && imageAspectCache.has(src)) {
+            const ratio = imageAspectCache.get(src)!;
+            return ratio >= 0.78 && ratio <= 1.28 ? "icon" : "banner";
+        }
+        return "banner";
+    });
+
+    useEffect(() => {
+        if (layout === "icon" || layout === "banner") {
+            setDetected(layout);
+            return;
+        }
+        if (!src) return;
+        const cached = imageAspectCache.get(src);
+        if (cached !== undefined) {
+            setDetected(cached >= 0.78 && cached <= 1.28 ? "icon" : "banner");
+            return;
+        }
+        let cancelled = false;
+        const img = new window.Image();
+        img.onload = () => {
+            if (cancelled || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+            const ratio = img.naturalWidth / img.naturalHeight;
+            imageAspectCache.set(src, ratio);
+            setDetected(ratio >= 0.78 && ratio <= 1.28 ? "icon" : "banner");
+        };
+        img.src = src;
+        return () => {
+            cancelled = true;
+        };
+    }, [src, layout]);
+
+    return layout === "auto" ? detected : layout;
+}
 
 export const DEFAULT_IMAGE_CROP: ImageCrop = {
     x: 50,
@@ -82,6 +125,7 @@ export function CroppedImage({
     src,
     alt = "",
     crop,
+    objectFit = "cover",
     containerClassName = "",
     imgClassName = "",
     onClick,
@@ -90,6 +134,7 @@ export function CroppedImage({
     src: string;
     alt?: string;
     crop?: ImageCrop;
+    objectFit?: "cover" | "contain";
     containerClassName?: string;
     imgClassName?: string;
     onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
@@ -99,27 +144,130 @@ export function CroppedImage({
     const x = typeof safeCrop.x === "number" ? safeCrop.x : 50;
     const y = typeof safeCrop.y === "number" ? safeCrop.y : 50;
     const scale = typeof safeCrop.scale === "number" && safeCrop.scale >= 1 ? safeCrop.scale : 1;
+    const isContain = objectFit === "contain";
 
     return (
         <div
             onClick={onClick}
             title={title}
-            className={`overflow-hidden relative ${onClick ? "cursor-zoom-in" : ""} ${containerClassName}`}
+            className={`overflow-hidden relative flex items-center justify-center ${
+                onClick ? "cursor-zoom-in" : ""
+            } ${containerClassName}`}
         >
             <img
                 src={src}
                 alt={alt}
                 draggable={false}
-                style={{
-                    objectPosition: `${x}% ${y}%`,
-                    transform: `scale(${scale})`,
-                    transformOrigin: `${x}% ${y}%`
-                }}
-                className={`w-full h-full object-cover select-none ${
+                style={
+                    isContain
+                        ? undefined
+                        : {
+                              objectPosition: `${x}% ${y}%`,
+                              transform: `scale(${scale})`,
+                              transformOrigin: `${x}% ${y}%`
+                          }
+                }
+                className={`w-full h-full ${isContain ? "object-contain" : "object-cover"} select-none ${
                     onClick ? "transition-transform duration-200 hover:brightness-110" : ""
                 } ${imgClassName}`}
             />
         </div>
+    );
+}
+
+// Adaptive item detail media: 1:1 square icon on the left of title/tags, or full uncropped artwork on top
+export function AdaptiveItemDetailHeader({
+    imageUrl,
+    imageLayout = "auto",
+    title,
+    titleClassName = "",
+    sourceLabel,
+    badges,
+    leftAction,
+    extraActions,
+    onInspectImage,
+    onClose
+}: {
+    imageUrl?: string;
+    imageLayout?: ItemImageLayout;
+    title: string;
+    titleClassName?: string;
+    sourceLabel?: string;
+    badges?: React.ReactNode;
+    leftAction?: React.ReactNode;
+    extraActions?: React.ReactNode;
+    onInspectImage?: () => void;
+    onClose: () => void;
+}) {
+    const resolvedMode = useResolvedItemImageMode(imageUrl, imageLayout);
+    const useLeftIcon = Boolean(imageUrl) && resolvedMode === "icon";
+
+    return (
+        <>
+            {imageUrl && !useLeftIcon && (
+                <div
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onInspectImage?.();
+                    }}
+                    title="點擊檢視完整圖片"
+                    className="w-full max-h-60 flex items-center justify-center px-4 pt-4 pb-2 shrink-0 cursor-zoom-in group"
+                >
+                    <img
+                        src={imageUrl}
+                        alt={title}
+                        draggable={false}
+                        className="max-w-full max-h-56 w-auto h-auto object-contain rounded-lg transition-transform duration-200 group-hover:scale-[1.02]"
+                    />
+                </div>
+            )}
+
+            <div className="px-5 pt-4 pb-3 border-b border-current/15 shrink-0">
+                <div className="flex items-start justify-between gap-3">
+                    {leftAction && <div className="shrink-0 mt-1">{leftAction}</div>}
+                    {useLeftIcon && imageUrl && (
+                        <div
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onInspectImage?.();
+                            }}
+                            title="點擊檢視完整圖片"
+                            className="w-20 h-20 sm:w-24 sm:h-24 shrink-0 flex items-center justify-center cursor-zoom-in group"
+                        >
+                            <img
+                                src={imageUrl}
+                                alt={title}
+                                draggable={false}
+                                className="max-w-full max-h-full w-auto h-auto object-contain transition-transform duration-200 group-hover:scale-105"
+                            />
+                        </div>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                        {sourceLabel && (
+                            <span className="text-[11px] font-bold opacity-70 block mb-0.5">
+                                {sourceLabel}
+                            </span>
+                        )}
+                        <h3 className={`text-xl font-black break-words leading-snug ${titleClassName}`}>
+                            {title}
+                        </h3>
+                        {badges && <div className="mt-2">{badges}</div>}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                        {extraActions}
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="p-1.5 opacity-60 hover:opacity-100 outline-none shrink-0"
+                        >
+                            <FaXmark className="w-4 h-4" />
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </>
     );
 }
 

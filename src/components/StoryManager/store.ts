@@ -597,8 +597,15 @@ class StoryStore {
                                         targetConnectionId: msg.connectionId,
                                         message: `購買成功！共花費 ${(finalUnitCost * reqQty).toFixed(2)} GP`,
                                         itemName: item.name,
+                                        shopName: shop.name,
                                         item: item.isService ? undefined : purchasedItemPayload,
                                         serviceItem: item.isService ? purchasedItemPayload : undefined,
+                                        grantedStatus: item.grantedStatus
+                                            ? {
+                                                  ...item.grantedStatus,
+                                                  source: `商店：${shop.name}`
+                                              }
+                                            : undefined,
                                         quantity: reqQty,
                                         cost: finalUnitCost,
                                         targetTokenId: data.targetTokenId
