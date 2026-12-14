@@ -4016,7 +4016,7 @@
                 "type": "action",
                 "id": "none",
                 "delay": 0,
-                "sound": "laser.mp3",
+                "sound": "FX_Attack.mp3",
                 "disabled": {
                     "name": "not",
                     "arguments": [

@@ -3,7 +3,7 @@ import { NumberContent, OptionsContent, Parameter, ReplicationType, SpellInstanc
 import { useCallback } from "react";
 import AssetPicker from "../AssetPicker";
 import Checkbox from "../Checkbox";
-import { getSpell } from "../../effects/spells";
+import { getSpell } from "../../effects/spellCatalog";
 
 function replicationValue(replicationValue: ReplicationType) {
     if (replicationValue === "no") return "無";

@@ -1,7 +1,6 @@
 // src/views/LegacyReaderModal.tsx
 import { useEffect, useState, useRef } from "react";
 import OBR from "@owlbear-rodeo/sdk";
-import LZString from "lz-string";
 import {
     FaPencil,
     FaEye,
@@ -36,55 +35,35 @@ import { LegacyItem, LegacyAttachment, KeywordItem } from "../components/StoryMa
 import { useStoryData } from "../components/StoryManager/store";
 import { LEGACY_THEMES } from "../components/StoryManager/constants";
 import { WaxSealBadge, WAX_SEAL_OPTIONS, renderWaxSealIcon } from "../components/StoryManager/WaxSeal";
-import { compressImageFile } from "../components/StoryManager/ShopTab";
-import { ACTIVE_LEGACY_STORAGE_KEY, ACTIVE_LEGACY_EDIT_KEY } from "../components/StoryManager/LegacyTab";
+import {
+    compressImageFile,
+    ACTIVE_LEGACY_STORAGE_KEY,
+    ACTIVE_LEGACY_EDIT_KEY
+} from "../components/StoryManager/storyUtils";
+import {
+    STORY_SYNC_CHANNEL,
+    createChunkedReceiver
+} from "../components/StoryManager/storySyncCodec";
 import {
     ImageCropper,
     CroppedImage,
     DEFAULT_IMAGE_CROP,
     LightboxOverlay
 } from "../components/StoryManager/ImageCropper";
+import { playClickSound, playUiSound } from "../utils";
 
 const RUNE_ALPHABET = "ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛞᛟ◈❖✧⟁⧖☿♃♄";
 
-function playClickSound() {
-    try {
-        const audio = new Audio("/click.mp3");
-        audio.volume = 0.15;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
-
 function playLegacyOpenSound() {
-    try {
-        const audio = new Audio("/legacy_open.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/legacy_open.mp3", 0.3, 150);
 }
 
-let lastQuestCheckTime = 0;
 function playQuestCheckSound() {
-    const now = Date.now();
-    if (now - lastQuestCheckTime < 220) return;
-    lastQuestCheckTime = now;
-    try {
-        const audio = new Audio("/quest_check.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/quest_check.mp3", 0.3, 220);
 }
 
-let lastMagicTwinkleTime = 0;
 function playMagicTwinkleSound() {
-    const now = Date.now();
-    if (now - lastMagicTwinkleTime < 300) return;
-    lastMagicTwinkleTime = now;
-    try {
-        const audio = new Audio("/magic-twinkle.mp3");
-        audio.volume = 0.35;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/magic-twinkle.mp3", 0.35, 300);
 }
 
 // Convert plaintext into deterministic ancient runic glyphs preserving spaces and line breaks
@@ -285,22 +264,22 @@ export default function LegacyReaderModal() {
             playLegacyOpenSound();
         }
         let unsub: (() => void) | null = null;
+        const decodeStorySync = createChunkedReceiver();
         const bindBroadcast = () => {
-            unsub = OBR.broadcast.onMessage("eu.armindo.embers/story-sync", (msg) => {
-                let payload = msg.data as any;
-                if (typeof payload === "string") {
-                    try {
-                        payload = JSON.parse(LZString.decompressFromUTF16(payload));
-                    } catch (e) {}
-                }
+            unsub = OBR.broadcast.onMessage(STORY_SYNC_CHANNEL, (msg) => {
+                const payload = decodeStorySync<any>(msg.data);
                 if (!payload) return;
                 if (payload.type === "UPDATE_LEGACY_CONTENT" || payload.type === "FORCE_OPEN_LEGACY") {
                     if (payload.legacy) {
                         setFallbackLegacy(payload.legacy);
-                        localStorage.setItem(
-                            "eu.armindo.embers/current-broadcast-legacy",
-                            JSON.stringify(payload.legacy)
-                        );
+                        try {
+                            localStorage.setItem(
+                                "eu.armindo.embers/current-broadcast-legacy",
+                                JSON.stringify(payload.legacy)
+                            );
+                        } catch {
+                            // Ignore quota errors
+                        }
                     }
                 }
             });

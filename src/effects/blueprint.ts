@@ -695,6 +695,11 @@ function parseBlueprint(element: EffectBlueprint, message: EffectInstruction[], 
         if (isError(r)) return r;
         newInstruction.chainTargets = r.value;
     }
+    if (element.spawnOnAllTargets != undefined) {
+        const r = resolveSimpleValue<boolean>(element.spawnOnAllTargets, "spawnOnAllTargets", "boolean", variables);
+        if (isError(r)) return r;
+        newInstruction.spawnOnAllTargets = r.value;
+    }
     if (Array.isArray(element.sounds) && element.sounds.length > 0) {
         newInstruction.sounds = element.sounds
             .filter(track => track && typeof track.url === "string" && track.url.trim() !== "")

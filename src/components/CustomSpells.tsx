@@ -22,10 +22,11 @@ import {
 import { APP_KEY, ASSET_LOCATION } from "../config";
 import { constants } from "../constants";
 import { Spell, Spells } from "../types/spells";
-import { getSpell, spellIDs } from "../effects/spells";
+import { getSpell, spellIDs } from "../effects/spellCatalog";
 import { sendSpellsUpdate } from "../effects/localSpells";
-import { newSpellModalID } from "../views/NewSpellModal";
 import { StorySelect, StorySelectOption } from "./StoryManager/StoryDropdown";
+
+const newSpellModalID = constants.NEW_SPELL_MODAL_ID;
 import { useOBR } from "../react-obr/providers";
 import {
     downloadFileFromString,
@@ -173,10 +174,18 @@ export default function CustomSpells() {
         if (!obr.ready) return;
         loadAndReconcileSpells();
 
-        const unsubScene = OBR.scene.onMetadataChange(() => {
+        let lastSceneSig = "";
+        let lastRoomSig = "";
+        const unsubScene = OBR.scene.onMetadataChange(meta => {
+            const sig = JSON.stringify(meta?.[constants.SPELL_LIST_METADATA_KEY] ?? null);
+            if (sig === lastSceneSig) return;
+            lastSceneSig = sig;
             loadAndReconcileSpells();
         });
-        const unsubRoom = OBR.room.onMetadataChange(() => {
+        const unsubRoom = OBR.room.onMetadataChange(meta => {
+            const sig = JSON.stringify(meta?.[constants.SPELL_LIST_METADATA_KEY] ?? null);
+            if (sig === lastRoomSig) return;
+            lastRoomSig = sig;
             loadAndReconcileSpells();
         });
         const onStorage = (e: StorageEvent) => {

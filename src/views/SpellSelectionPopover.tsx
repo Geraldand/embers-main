@@ -10,13 +10,13 @@ import {
 import { APP_KEY } from "../config";
 import { constants } from "../constants";
 import { LOCAL_STORAGE_KEYS, getSettingsValue } from "../components/Settings/settings";
-import { getSpell, spellIDs } from "../effects/spells";
-import { resolveSpellThumbnailUrl } from "../effects/workshopEngine";
-import { setSelectedSpell } from "../effectsTool";
+import { getSpell, spellIDs } from "../effects/spellCatalog";
+import { resolveSpellThumbnailUrl } from "../effects/thumbnailUtils";
+import { selectSpellForCast } from "../effects/spellSelectionBridge";
 import { useOBR } from "../react-obr/providers";
 import { playClickSound, safeJsonParse } from "../utils";
 
-export const spellPopoverId = `${APP_KEY}/spell-popover`;
+export const spellPopoverId = constants.SPELL_POPOVER_ID;
 export const mostRecentEffectsMetadataKey = `${APP_KEY}/most-recent-effects`;
 
 interface PopoverSpellItem {
@@ -47,6 +47,7 @@ function PopoverThumb({ url }: { url: string | null }) {
             src={url}
             alt=""
             loading="lazy"
+            decoding="async"
             onError={() => setFailed(true)}
             className="w-8 h-8 rounded-lg object-cover bg-black/40 border border-white/10 shrink-0"
         />
@@ -76,7 +77,7 @@ async function pickSpellAndClose(spellId: string) {
         [mostRecentEffectsMetadataKey]: recent,
         [`${APP_KEY}/spell-parameters`]: {}
     });
-    setSelectedSpell(spellId);
+    selectSpellForCast(spellId);
     await OBR.popover.close(spellPopoverId);
 }
 

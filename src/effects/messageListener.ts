@@ -17,6 +17,8 @@ import {
     getEffectURL,
     getRotation,
     getVariantName,
+    isBuiltinTrustedUrl,
+    isCanvasPrewarmed,
     nextVideoVariantSeq,
     prefetchAssets,
     registerEffect,
@@ -26,11 +28,16 @@ import {
 import { projectile } from "./projectile";
 import { cone } from "./cone";
 import { aoe } from "./aoe";
-import { waitMs, prepareSpellSound, preloadSound } from "../utils";
+import { runTokenImpactAction } from "./advancedRuntime";
+import { createChunkedReceiver } from "../components/StoryManager/storySyncCodec";
+import { waitMs, preloadSound, scheduleSpellSound, ScheduledSoundHandle } from "../utils";
 
 export const MESSAGE_CHANNEL = `${APP_KEY}/effects`;
 export const BLUEPRINTS_CHANNEL = `${APP_KEY}/blueprints`;
-
+const WARM_AUDIO_SYNC_OFFSET_MS = 30;
+const COLD_AUDIO_SYNC_OFFSET_MS = 65;
+const SOUND_PRELOAD_BARRIER_TIMEOUT_MS = 220;
+const INTERACTION_WATCHDOG_MS = 28000;
 export type InteractionUpdateFunc = (items: Image[], elapsed: number) => boolean;
 
 export interface Interaction {
@@ -125,8 +132,17 @@ function resolveInstructionVideoUrls(instruction: EffectInstruction, dpi: number
 function collectAllVideoUrls(instructions: EffectInstruction[], dpi: number, out: Set<string>) {
     for (const inst of instructions) {
         if (!inst) continue;
-        for (const url of resolveInstructionVideoUrls(inst, dpi)) {
-            out.add(url.split("#")[0]);
+        if (inst.type === "effect") {
+            const expanded = expandPatternInstances(inst, dpi);
+            for (const entry of expanded) {
+                for (const url of resolveInstructionVideoUrls(entry.instruction, dpi)) {
+                    out.add(url.split("#")[0]);
+                }
+            }
+        } else {
+            for (const url of resolveInstructionVideoUrls(inst, dpi)) {
+                out.add(url.split("#")[0]);
+            }
         }
         if (Array.isArray(inst.instructions) && inst.instructions.length > 0) {
             collectAllVideoUrls(inst.instructions, dpi, out);
@@ -163,12 +179,62 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
         resolved: boolean;
     }[] = [];
 
-    const updateDelay = 1000 / getSettingsValue(LOCAL_STORAGE_KEYS.ANIMATION_UPDATE_RATE);
+    const updateDelay = 1000 / Math.max(15, Math.min(60, Number(getSettingsValue(LOCAL_STORAGE_KEYS.ANIMATION_UPDATE_RATE)) || 30));
 
     let latestItems: Image[] = [];
     let lastUpdateTime = 0;
+    let stopped = false;
+    let rafId = 0;
+
+    const finalizeInteraction = () => {
+        if (stopped) return;
+        stopped = true;
+        if (rafId) cancelAnimationFrame(rafId);
+        window.clearTimeout(watchdogTimer);
+        for (const updater of ongoingUpdaters) {
+            if (!updater.resolved) {
+                updater.resolved = true;
+                updater.resolve(updater.items);
+            }
+        }
+        ongoingUpdaters.length = 0;
+        try {
+            stop();
+        } catch {
+            // Ignore stop errors
+        }
+        if (!localOnly) {
+            OBR.scene.items
+                .updateItems(originalItemIDs, items => {
+                    for (const item of items) {
+                        const localItem = latestItems.find(
+                            latestItem => latestItem.id === `embers-copy-${item.id}`
+                        );
+                        if (!localItem) {
+                            item.visible = true;
+                            continue;
+                        }
+                        item.visible = localItem.visible ?? true;
+                        item.position = localItem.position;
+                        item.scale = localItem.scale;
+                        item.rotation = localItem.rotation;
+                        item.locked = localItem.locked;
+                    }
+                })
+                .catch(() => {});
+        }
+        OBR.scene.local.deleteItems(localItemIDs).catch(() => {});
+    };
+
+    const watchdogTimer = window.setTimeout(() => {
+        if (count > 0) {
+            count = 0;
+            finalizeInteraction();
+        }
+    }, INTERACTION_WATCHDOG_MS);
 
     const afterDelay = (timestamp: number) => {
+        if (stopped) return;
         if (timestamp - lastUpdateTime >= updateDelay) {
             lastUpdateTime = timestamp;
             const now = Date.now();
@@ -178,10 +244,16 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
                     const updaterItemIDs = updater.items.map(item =>
                         item.id.startsWith("embers-copy-") ? item.id : `embers-copy-${item.id}`
                     );
-                    const keepGoing = updater.onUpdate(
-                        itemsToUpdate.filter(itemToUpdate => updaterItemIDs.includes(itemToUpdate.id.toString())),
-                        elapsed
+                    const matched = itemsToUpdate.filter(itemToUpdate =>
+                        updaterItemIDs.includes(itemToUpdate.id.toString())
                     );
+                    if (matched.length === 0) {
+                        count--;
+                        updater.resolve(updater.items);
+                        updater.resolved = true;
+                        continue;
+                    }
+                    const keepGoing = updater.onUpdate(matched, elapsed);
                     if (!keepGoing) {
                         count--;
                         updater.resolve(updater.items);
@@ -198,29 +270,13 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
         }
 
         if (count > 0) {
-            requestAnimationFrame(afterDelay);
+            rafId = requestAnimationFrame(afterDelay);
         } else {
-            stop();
-            if (!localOnly) {
-                OBR.scene.items.updateItems(originalItemIDs, items => {
-                    for (const item of items) {
-                        const localItem = latestItems.find(
-                            latestItem => latestItem.id === `embers-copy-${item.id}`
-                        );
-                        if (!localItem) continue;
-                        item.visible = localItem.visible ?? true;
-                        item.position = localItem.position;
-                        item.scale = localItem.scale;
-                        item.rotation = localItem.rotation;
-                        item.locked = localItem.locked;
-                    }
-                });
-            }
-            OBR.scene.local.deleteItems(localItemIDs);
+            finalizeInteraction();
         }
     };
 
-    requestAnimationFrame(afterDelay);
+    rafId = requestAnimationFrame(afterDelay);
 
     const registerUpdates = async (items: Image[], onUpdate: InteractionUpdateFunc) => {
         return new Promise<Image[]>(resolve => {
@@ -241,7 +297,10 @@ async function createItemInteractions({ ids, count }: InteractionData, localOnly
         return [];
     };
 
-    const onUserCalledStop = () => {};
+    const onUserCalledStop = () => {
+        count = 0;
+        finalizeInteraction();
+    };
 
     return {
         manager: [update, onUserCalledStop],
@@ -287,8 +346,9 @@ function buildVisualOptions(
     dy: number,
     deterministicId?: string
 ): EffectVisualOptions {
+    const hasCustomDurationCutoff = instruction.duration != undefined;
     const isExplicitDuration =
-        instruction.duration != undefined ||
+        hasCustomDurationCutoff ||
         (instruction.loops != undefined && instruction.loops > 1);
 
     return {
@@ -307,6 +367,7 @@ function buildVisualOptions(
             : undefined,
         dpi,
         isExplicitDuration,
+        hasCustomDurationCutoff,
         deterministicId
     };
 }
@@ -1034,21 +1095,17 @@ async function processInstruction(
     playerId: string,
     playerRole: "GM" | "PLAYER",
     pendingTimers: Set<number>,
+    activeSounds: Set<ScheduledSoundHandle>,
+    castStartPerfMs: number,
+    baseOffsetMs: number,
     spellName?: string,
     spellCaster?: string,
     interaction?: Interaction,
     castKey?: string
 ) {
-    const scheduleTimer = (fn: () => void, ms: number) => {
-        const handle = window.setTimeout(() => {
-            pendingTimers.delete(handle);
-            fn();
-        }, ms);
-        pendingTimers.add(handle);
-    };
-
-    const doMoreWork = async (instructions?: EffectInstruction[]) => {
-        if (instructions == undefined || !Array.isArray(instructions)) return;
+    const doMoreWork = async (instructions?: EffectInstruction[], nextBaseMs?: number) => {
+        if (instructions == undefined || !Array.isArray(instructions) || instructions.length === 0) return;
+        const childBase = nextBaseMs ?? performance.now() - castStartPerfMs;
         await Promise.allSettled(
             instructions.map((child, childIdx) =>
                 processInstruction(
@@ -1057,6 +1114,9 @@ async function processInstruction(
                     playerId,
                     playerRole,
                     pendingTimers,
+                    activeSounds,
+                    castStartPerfMs,
+                    childBase,
                     spellName,
                     spellCaster,
                     interaction,
@@ -1066,9 +1126,14 @@ async function processInstruction(
         );
     };
 
-    if (instruction.delay) {
-        if (typeof instruction.delay !== "number" || instruction.delay < 0) return;
-        await waitMs(instruction.delay);
+    const delayMs =
+        typeof instruction.delay === "number" && instruction.delay > 0 ? instruction.delay : 0;
+    if (typeof instruction.delay === "number" && instruction.delay < 0) return;
+
+    const instructionStartMs = baseOffsetMs + delayMs;
+    const waitInitial = instructionStartMs - (performance.now() - castStartPerfMs);
+    if (waitInitial > 0) {
+        await waitMs(waitInitial);
     }
 
     const shouldSkipEffect =
@@ -1085,56 +1150,81 @@ async function processInstruction(
     const singleTracks = soundTracks.filter(t => !t.perInstance);
     const perInstanceTracks = soundTracks.filter(t => t.perInstance);
 
-    const videoUrls = !shouldSkipEffect ? resolveInstructionVideoUrls(instruction, dpi) : [];
-    const [preparedSingles] = await Promise.all([
-        Promise.all(
-            singleTracks.map(async track => ({
-                delay: track.delay,
-                play: await prepareSpellSound(track.url, instruction.duration, 1.0, track.volume, {
-                    skipThrottle: true
-                })
-            }))
-        ),
-        videoUrls.length > 0 ? prefetchAssets(videoUrls, false) : Promise.resolve([])
-    ]);
+    const audioSyncOffsetMs = (() => {
+        const instUrls = resolveInstructionVideoUrls(instruction, dpi);
+        if (instUrls.length === 0) return WARM_AUDIO_SYNC_OFFSET_MS;
+        return instUrls.every(u => isCanvasPrewarmed(u))
+            ? WARM_AUDIO_SYNC_OFFSET_MS
+            : COLD_AUDIO_SYNC_OFFSET_MS;
+    })();
 
-    for (const item of preparedSingles) {
-        if (!item.play) continue;
-        if (item.delay > 0) {
-            scheduleTimer(() => item.play!(), item.delay);
-        } else {
-            item.play();
-        }
+    const trackScheduledSound = (promise: Promise<ScheduledSoundHandle | null>) => {
+        promise
+            .then(handle => {
+                if (!handle) return;
+                activeSounds.add(handle);
+                // Prevent unbounded growth of activeSounds over long sessions
+                if (activeSounds.size > 64) {
+                    const oldest = activeSounds.values().next().value;
+                    if (oldest) activeSounds.delete(oldest);
+                }
+            })
+            .catch(() => {});
+    };
+
+    // Pre-schedule all single and per-instance tracks on the hardware clock right at instruction start
+    for (const track of singleTracks) {
+        const triggerOffsetMs = Math.max(0, track.delay + audioSyncOffsetMs);
+        trackScheduledSound(
+            scheduleSpellSound(track.url, triggerOffsetMs, instruction.duration, 1.0, track.volume, {
+                skipThrottle: true
+            })
+        );
     }
 
     if (instruction.type === "effect") {
         if (shouldSkipEffect) return;
 
+        if (perInstanceTracks.length > 0) {
+            for (const { instruction: inst, extraDelay } of instances) {
+                for (const track of perInstanceTracks) {
+                    const triggerOffsetMs = Math.max(
+                        0,
+                        extraDelay + track.delay + audioSyncOffsetMs
+                    );
+                    trackScheduledSound(
+                        scheduleSpellSound(track.url, triggerOffsetMs, inst.duration, 1.0, track.volume, {
+                            skipThrottle: true
+                        })
+                    );
+                }
+            }
+        }
+
+        // Trigger token impact action (shake / knockback / pull / blink / flash) if configured
+        if (instruction.tokenAction && instruction.tokenAction.type !== "none") {
+            const canCommitGlobal =
+                (spellCaster != undefined && spellCaster === playerId) ||
+                (!spellCaster && playerRole === "GM");
+            runTokenImpactAction(instruction.tokenAction, dpi, canCommitGlobal).catch(() => {});
+        }
+
         await Promise.allSettled(
             instances.map(async ({ instruction: inst, extraDelay }, instIdx) => {
                 if (extraDelay > 0) {
-                    await waitMs(extraDelay);
-                }
-                for (const track of perInstanceTracks) {
-                    prepareSpellSound(track.url, inst.duration, 1.0, track.volume, {
-                        skipThrottle: true
-                    })
-                        .then(playFn => {
-                            if (!playFn) return;
-                            if (track.delay > 0) {
-                                scheduleTimer(() => playFn(), track.delay);
-                            } else {
-                                playFn();
-                            }
-                        })
-                        .catch(() => {});
+                    const targetInstMs = instructionStartMs + extraDelay;
+                    const waitInst = targetInstMs - (performance.now() - castStartPerfMs);
+                    if (waitInst > 0) {
+                        await waitMs(waitInst);
+                    }
                 }
                 const detId = castKey ? `embers-${castKey}-i${instIdx}` : undefined;
                 await renderSingleEffect(inst, dpi, spellName, spellCaster, detId);
             })
         );
 
-        await doMoreWork(instruction.instructions);
+        const nextBaseOffsetMs = Math.max(instructionStartMs, performance.now() - castStartPerfMs);
+        await doMoreWork(instruction.instructions, nextBaseOffsetMs);
         return;
     }
 
@@ -1159,6 +1249,7 @@ export function setupMessageListener() {
     let cachedDpi: number | undefined;
     let cachedParty: any[] = [];
     const pendingTimers = new Set<number>();
+    const activeSounds = new Set<ScheduledSoundHandle>();
 
     OBR.player.getId().then(id => (cachedPlayerId = id));
     OBR.player.getRole().then(role => (cachedPlayerRole = role));
@@ -1172,8 +1263,12 @@ export function setupMessageListener() {
     const unsubGrid = OBR.scene.grid.onChange(grid => (cachedDpi = grid.dpi));
     const unsubParty = OBR.party.onChange(players => (cachedParty = players));
 
+    const decodeCastMessage = createChunkedReceiver();
     const unsubMessage = OBR.broadcast.onMessage(MESSAGE_CHANNEL, async message => {
-        const messageData = message.data as MessageType;
+        const messageData = decodeCastMessage<MessageType>(message.data);
+        if (!messageData) {
+            return;
+        }
         if (!Array.isArray(messageData.instructions)) {
             log_error("Malformatted message: message.instructions is not an array");
             return;
@@ -1205,26 +1300,43 @@ export function setupMessageListener() {
             spellName = messageData.instructions[0].id;
         }
 
+        let interaction: Interaction | undefined;
         try {
-            // Preload all video and sound assets across delayed and chained layers at t = 0
+            // Fast pre-cast barrier: built-in videos take 0ms; cap sound preload wait so visuals never stall
             const allVideoUrls = new Set<string>();
             const allSoundUrls = new Set<string>();
             collectAllVideoUrls(messageData.instructions, dpi, allVideoUrls);
             collectAllSoundUrls(messageData.instructions, allSoundUrls);
 
-            await Promise.all([
-                allVideoUrls.size > 0 ? prefetchAssets(Array.from(allVideoUrls), false) : Promise.resolve([]),
-                ...Array.from(allSoundUrls).map(s => preloadSound(s, false).catch(() => ""))
-            ]);
+            const externalVideoList = Array.from(allVideoUrls).filter(u => !isBuiltinTrustedUrl(u));
+            const soundList = Array.from(allSoundUrls);
+
+            const barrierTasks: Promise<unknown>[] = [];
+            if (externalVideoList.length > 0) {
+                barrierTasks.push(prefetchAssets(externalVideoList, false));
+            }
+            if (soundList.length > 0) {
+                barrierTasks.push(
+                    Promise.race([
+                        Promise.all(soundList.map(s => preloadSound(s, false).catch(() => ""))),
+                        waitMs(SOUND_PRELOAD_BARRIER_TIMEOUT_MS)
+                    ])
+                );
+            }
+            if (barrierTasks.length > 0) {
+                await Promise.all(barrierTasks);
+            }
 
             const interactions = messageData.interactions;
-            const interaction = await (interactions === undefined || interactions.ids.length === 0
+            interaction = await (interactions === undefined || interactions.ids.length === 0
                 ? Promise.resolve(undefined)
                 : createItemInteractions(
                       interactions,
                       spellCaster != undefined && playerId !== spellCaster
                   ));
 
+            // Start the unified cast timeline immediately without artificial 520ms prewarm sleep
+            const castStartPerfMs = performance.now();
             const baseCastKey = messageData.castId;
             await Promise.allSettled(
                 messageData.instructions.map(async (instruction, idx) => {
@@ -1234,6 +1346,9 @@ export function setupMessageListener() {
                         playerId,
                         playerRole,
                         pendingTimers,
+                        activeSounds,
+                        castStartPerfMs,
+                        0,
                         spellName,
                         spellCaster,
                         interaction,
@@ -1243,12 +1358,18 @@ export function setupMessageListener() {
             );
         } catch (error) {
             log_error(error);
+        } finally {
+            if (interaction && interaction.active()) {
+                interaction.manager[1]();
+            }
         }
     });
 
     return () => {
         pendingTimers.forEach(handle => window.clearTimeout(handle));
         pendingTimers.clear();
+        activeSounds.forEach(handle => handle.cancel());
+        activeSounds.clear();
         unsubPlayer();
         unsubGrid();
         unsubParty();

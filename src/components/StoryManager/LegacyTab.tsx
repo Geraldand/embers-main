@@ -20,7 +20,11 @@ import { LegacyItem } from "./types";
 import { useStoryData } from "./store";
 import { LEGACY_THEMES } from "./constants";
 import { WAX_SEAL_OPTIONS, renderWaxSealIcon } from "./WaxSeal";
-import { compressImageFile } from "./ShopTab";
+import {
+    ACTIVE_LEGACY_STORAGE_KEY,
+    ACTIVE_LEGACY_EDIT_KEY,
+    compressImageFile
+} from "./storyUtils";
 import {
     ImageCropper,
     CroppedImage,
@@ -28,24 +32,12 @@ import {
     openGlobalImageViewer
 } from "./ImageCropper";
 import { ThemeSwatchPicker } from "./StoryDropdown";
+import { playClickSound, playUiSound } from "../../utils";
 
-export const ACTIVE_LEGACY_STORAGE_KEY = "eu.armindo.embers/active-legacy-id";
-export const ACTIVE_LEGACY_EDIT_KEY = "eu.armindo.embers/active-legacy-edit";
-
-function playClickSound() {
-    try {
-        const audio = new Audio("/click.mp3");
-        audio.volume = 0.15;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
+export { ACTIVE_LEGACY_STORAGE_KEY, ACTIVE_LEGACY_EDIT_KEY };
 
 function playLegacyOpenSound() {
-    try {
-        const audio = new Audio("/legacy_open.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/legacy_open.mp3", 0.3, 150);
 }
 
 function getCleanPreviewText(raw: string): string {

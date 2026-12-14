@@ -34,15 +34,16 @@ import {
     safeJsonParse,
     setMasterSoundVolume
 } from "../utils";
-import { resolveSpellThumbnailUrl } from "../effects/workshopEngine";
-import { getAllSpellNames, getSpell, spellIDs } from "../effects/spells";
-import { setSelectedSpell, toolID } from "../effectsTool";
+import { resolveSpellThumbnailUrl } from "../effects/thumbnailUtils";
+import { getAllSpellNames, getSpell, spellIDs } from "../effects/spellCatalog";
+import { EFFECT_TOOL_ID as toolID, selectSpellForCast as setSelectedSpell } from "../effects/spellSelectionBridge";
 import { Spell, SpellInstance } from "../types/spells";
 import { useOBR } from "../react-obr/providers";
 import { StorySelect, StorySelectOption } from "./StoryManager/StoryDropdown";
 import SpellDetails from "./SpellDetails";
 import Settings from "./Settings";
-import { newSpellModalID } from "../views/NewSpellModal";
+
+const newSpellModalID = constants.NEW_SPELL_MODAL_ID;
 
 type ModalType = "create-spell-group" | "add-spell" | "delete-spell-group" | "change-group-name";
 type AddSourceFilter = "all" | "builtin" | "custom";
@@ -517,10 +518,15 @@ export default function SpellBook() {
 
         OBR.player.getSelection().then(updateTokenSpells);
 
+        let lastSelectionSig = "";
         let playerTimeoutId: number;
         const unsubPlayer = OBR.player.onChange(player => {
+            const nextSel = player.selection || [];
+            const sig = nextSel.join(",");
+            if (sig === lastSelectionSig) return;
+            lastSelectionSig = sig;
             clearTimeout(playerTimeoutId);
-            playerTimeoutId = window.setTimeout(() => updateTokenSpells(player.selection || []), 100);
+            playerTimeoutId = window.setTimeout(() => updateTokenSpells(nextSel), 100);
         });
 
         let itemTimeoutId: number;
@@ -578,8 +584,20 @@ export default function SpellBook() {
     useEffect(() => {
         if (!obr.ready || !obr.sceneReady) return;
         refreshAvailableSpellList();
-        const unsubScene = OBR.scene.onMetadataChange(() => refreshAvailableSpellList());
-        const unsubRoom = OBR.room.onMetadataChange(() => refreshAvailableSpellList());
+        let lastSceneSig = "";
+        let lastRoomSig = "";
+        const unsubScene = OBR.scene.onMetadataChange(meta => {
+            const sig = JSON.stringify(meta?.[constants.SPELL_LIST_METADATA_KEY] ?? null);
+            if (sig === lastSceneSig) return;
+            lastSceneSig = sig;
+            refreshAvailableSpellList();
+        });
+        const unsubRoom = OBR.room.onMetadataChange(meta => {
+            const sig = JSON.stringify(meta?.[constants.SPELL_LIST_METADATA_KEY] ?? null);
+            if (sig === lastRoomSig) return;
+            lastRoomSig = sig;
+            refreshAvailableSpellList();
+        });
         const onStorage = (e: StorageEvent) => {
             if (
                 e.key === constants.SPELL_LIST_METADATA_KEY ||

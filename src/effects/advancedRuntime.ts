@@ -1,7 +1,9 @@
 // src/effects/advancedRuntime.ts
 import OBR, { Image, isImage, Item, Vector2 } from "@owlbear-rodeo/sdk";
 import { EffectColorConfig, EffectMotionConfig, TokenImpactAction } from "../types/effects";
+import { LOCAL_STORAGE_KEYS, getSettingsValue } from "../components/Settings/settings";
 import { getEasingFunction, waitMs } from "../utils";
+import { getActiveEffectGeneration, trackActiveLocalIds, untrackActiveLocalIds } from "./effects";
 
 export interface MotionTransformSample {
     position: Vector2;
@@ -244,7 +246,7 @@ export function evaluateMotionSample(
     };
 }
 
-// Drive real-time local animation and color fade on spawned effect items
+// Drive real-time local animation on spawned effect items using OBR.scene.local fastUpdate (zero network broadcast!)
 export async function runAnimatedLocalEffects(
     images: Image[],
     attachments: Item[],
@@ -257,6 +259,9 @@ export async function runAnimatedLocalEffects(
 ): Promise<void> {
     const allItems: Item[] = [...images, ...attachments];
     const allIds = allItems.map(i => i.id);
+    const currentGen = getActiveEffectGeneration();
+    trackActiveLocalIds(allIds);
+
     await OBR.scene.local.addItems(allItems);
 
     const safeDuration = Math.min(27000, Math.max(150, durationMs));
@@ -273,59 +278,107 @@ export async function runAnimatedLocalEffects(
         ])
     );
 
-    const trackedItems: Item[] = fadeActive ? allItems : images;
-    let stopInteraction: (() => void) | null = null;
-    try {
-        const [update, stop] = await OBR.interaction.startItemInteraction(trackedItems);
-        stopInteraction = stop;
+    const rawRate = Number(getSettingsValue(LOCAL_STORAGE_KEYS.ANIMATION_UPDATE_RATE)) || 30;
+    const frameIntervalMs = 1000 / Math.max(15, Math.min(60, rawRate));
+    let currentTrackedItems: Item[] = fadeActive ? allItems.map(i => ({ ...i })) : images.map(i => ({ ...i }));
 
+    try {
         await new Promise<void>(resolve => {
             const startTime = performance.now();
+            let lastEmitTime = -Infinity;
+            let updateInFlight = false;
+            let finished = false;
+
             const step = (now: number) => {
+                if (finished) return;
+                if (currentGen !== getActiveEffectGeneration()) {
+                    finished = true;
+                    resolve();
+                    return;
+                }
+
                 const elapsed = now - startTime;
-                const progress = Math.min(1, elapsed / safeDuration);
-                const curOpacity = fadeActive
-                    ? evaluateColorOpacity(color, elapsed, safeDuration)
-                    : 1;
+                const isDone = elapsed >= safeDuration;
 
-                update(drafts => {
-                    for (const draft of drafts) {
-                        const base = imageMap.get(draft.id);
-                        if (base && motionActive && motion) {
-                            const sample = evaluateMotionSample(
-                                motion,
-                                progress,
-                                elapsed,
-                                base.position,
-                                pathSource,
-                                pathDestination,
-                                dpi || 150
-                            );
-                            draft.position = sample.position;
-                            draft.scale = {
-                                x: base.scale.x * sample.scaleMultiplier,
-                                y: base.scale.y * sample.scaleMultiplier
-                            };
-                            if (
-                                sample.tangentAngleDeg !== undefined &&
-                                Math.abs(motion.spinSpeed ?? 0) < 0.1
-                            ) {
-                                draft.rotation = sample.tangentAngleDeg;
-                            } else {
-                                draft.rotation = base.rotation + sample.rotationDelta;
-                            }
-                        } else if (fadeActive && draft.type === "EFFECT") {
-                            const effectDraft = draft as any;
-                            if (Array.isArray(effectDraft.uniforms)) {
-                                effectDraft.uniforms = effectDraft.uniforms.map((u: any) =>
-                                    u.name === "uOpacity" ? { ...u, value: curOpacity } : u
-                                );
-                            }
-                        }
-                    }
-                });
+                if (!updateInFlight && (isDone || now - lastEmitTime >= frameIntervalMs)) {
+                    lastEmitTime = now;
+                    const progress = Math.min(1, elapsed / safeDuration);
+                    const curOpacity = fadeActive
+                        ? evaluateColorOpacity(color, elapsed, safeDuration)
+                        : 1;
 
-                if (elapsed >= safeDuration) {
+                    const prevSnapshot = currentTrackedItems;
+                    const nextValues = new Map<
+                        string,
+                        { position?: Vector2; scale?: Vector2; rotation?: number; opacity?: number }
+                    >();
+                    updateInFlight = true;
+                    OBR.scene.local
+                        .updateItems(
+                            prevSnapshot,
+                            drafts => {
+                                for (const draft of drafts) {
+                                    const base = imageMap.get(draft.id);
+                                    if (base && motionActive && motion) {
+                                        const sample = evaluateMotionSample(
+                                            motion,
+                                            progress,
+                                            elapsed,
+                                            base.position,
+                                            pathSource,
+                                            pathDestination,
+                                            dpi || 150
+                                        );
+                                        const nextScale = {
+                                            x: base.scale.x * sample.scaleMultiplier,
+                                            y: base.scale.y * sample.scaleMultiplier
+                                        };
+                                        const nextRot =
+                                            sample.tangentAngleDeg !== undefined &&
+                                            Math.abs(motion.spinSpeed ?? 0) < 0.1
+                                                ? sample.tangentAngleDeg
+                                                : base.rotation + sample.rotationDelta;
+                                        draft.position = sample.position;
+                                        draft.scale = nextScale;
+                                        draft.rotation = nextRot;
+                                        nextValues.set(draft.id, {
+                                            position: sample.position,
+                                            scale: nextScale,
+                                            rotation: nextRot
+                                        });
+                                    } else if (fadeActive && draft.type === "EFFECT") {
+                                        const effectDraft = draft as any;
+                                        if (Array.isArray(effectDraft.uniforms)) {
+                                            effectDraft.uniforms = effectDraft.uniforms.map((u: any) =>
+                                                u.name === "uOpacity" ? { ...u, value: curOpacity } : u
+                                            );
+                                            nextValues.set(draft.id, { opacity: curOpacity });
+                                        }
+                                    }
+                                }
+                            },
+                            true
+                        )
+                        .then(() => {
+                            currentTrackedItems = prevSnapshot.map(item => {
+                                const upd = nextValues.get(item.id);
+                                if (!upd) return item;
+                                return {
+                                    ...item,
+                                    ...(upd.position ? { position: upd.position } : {}),
+                                    ...(upd.scale ? { scale: upd.scale } : {}),
+                                    ...(upd.rotation !== undefined ? { rotation: upd.rotation } : {})
+                                };
+                            });
+                        })
+                        .catch(() => {})
+                        .finally(() => {
+                            updateInFlight = false;
+                        });
+                }
+
+                if (isDone) {
+                    finished = true;
                     resolve();
                 } else {
                     requestAnimationFrame(step);
@@ -337,14 +390,10 @@ export async function runAnimatedLocalEffects(
         console.warn("[Embers] Animated local effect fallback", err);
         await waitMs(safeDuration);
     } finally {
-        if (stopInteraction) {
-            try {
-                stopInteraction();
-            } catch {
-                // Ignore stop errors
-            }
+        untrackActiveLocalIds(allIds);
+        if (currentGen === getActiveEffectGeneration()) {
+            OBR.scene.local.deleteItems(allIds).catch(() => {});
         }
-        await OBR.scene.local.deleteItems(allIds);
     }
 }
 
@@ -375,17 +424,22 @@ export async function runTokenImpactAction(
             const amp = unitPx * 0.16;
             await new Promise<void>(resolve => {
                 const startAt = performance.now();
+                let lastTick = -Infinity;
                 const tick = (now: number) => {
                     const elapsed = now - startAt;
-                    const p = Math.min(1, elapsed / shakeDuration);
-                    const decay = 1 - p;
-                    const wave = Math.sin(p * Math.PI * 10) * amp * decay;
-                    update(drafts => {
-                        if (drafts[0]) {
-                            drafts[0].position = { x: startPos.x + wave, y: startPos.y };
-                        }
-                    });
-                    if (elapsed >= shakeDuration) resolve();
+                    const done = elapsed >= shakeDuration;
+                    if (done || now - lastTick >= 33) {
+                        lastTick = now;
+                        const p = Math.min(1, elapsed / shakeDuration);
+                        const decay = 1 - p;
+                        const wave = done ? 0 : Math.sin(p * Math.PI * 10) * amp * decay;
+                        update(drafts => {
+                            if (drafts[0]) {
+                                drafts[0].position = { x: startPos.x + wave, y: startPos.y };
+                            }
+                        });
+                    }
+                    if (done) resolve();
                     else requestAnimationFrame(tick);
                 };
                 requestAnimationFrame(tick);
@@ -449,18 +503,23 @@ export async function runTokenImpactAction(
         const ease = getEasingFunction("EASE_OUT");
         await new Promise<void>(resolve => {
             const startAt = performance.now();
+            let lastTick = -Infinity;
             const tick = (now: number) => {
                 const elapsed = now - startAt;
-                const t = ease(Math.min(1, elapsed / slideMs));
-                update(drafts => {
-                    if (drafts[0]) {
-                        drafts[0].position = {
-                            x: startPos.x + (destPos!.x - startPos.x) * t,
-                            y: startPos.y + (destPos!.y - startPos.y) * t
-                        };
-                    }
-                });
-                if (elapsed >= slideMs) resolve();
+                const done = elapsed >= slideMs;
+                if (done || now - lastTick >= 33) {
+                    lastTick = now;
+                    const t = done ? 1 : ease(Math.min(1, elapsed / slideMs));
+                    update(drafts => {
+                        if (drafts[0]) {
+                            drafts[0].position = {
+                                x: startPos.x + (destPos!.x - startPos.x) * t,
+                                y: startPos.y + (destPos!.y - startPos.y) * t
+                            };
+                        }
+                    });
+                }
+                if (done) resolve();
                 else requestAnimationFrame(tick);
             };
             requestAnimationFrame(tick);

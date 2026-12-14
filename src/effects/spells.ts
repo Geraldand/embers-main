@@ -1,7 +1,7 @@
 import { BlueprintValue, Variables } from "../types/blueprint";
 import { LOCAL_STORAGE_KEYS, getDefaultGridScaleFactor, getSettingsValue } from "../components/Settings/settings";
 import OBR, { Image, Item, Vector2, isImage } from "@owlbear-rodeo/sdk";
-import { ReplicationType, Spell, Spells } from "../types/spells";
+import { ReplicationType, Spell } from "../types/spells";
 import { getSortedTargets, getTargetCount } from "../effectsTool";
 import { resolveBlueprint, resolveSimpleValue } from "./blueprint";
 
@@ -9,13 +9,28 @@ import { APP_KEY } from "../config";
 import { EffectInstruction } from "../types/messageListener";
 import { MESSAGE_CHANNEL } from "./messageListener";
 import { SimplifiedItem } from "../types/misc";
-import { getItemSize } from "../utils";
+import { getItemSize, safeJsonParse } from "../utils";
 import { log_error } from "../logging";
-import spellsJSON from "../assets/spells_record.json";
-import { constants } from "../constants";
+import { sendCompressedBroadcast } from "../components/StoryManager/storySyncCodec";
+import { getAllSpellNames, getSpell, spellIDs, spells } from "./spellCatalog";
 
-export const spells = spellsJSON as Spells;
-export const spellIDs = Object.keys(spells);
+export { getAllSpellNames, getSpell, spellIDs, spells };
+
+// Send small cast payloads directly with 0ms overhead; compress & chunk only when payload exceeds safe ceiling
+const RAW_CAST_BYTE_LIMIT = 10000;
+const utf8Encoder = new TextEncoder();
+
+async function sendCastBroadcast(
+    message: Record<string, unknown>,
+    destination: "ALL" | "LOCAL" | "REMOTE" = "ALL"
+) {
+    const byteLen = utf8Encoder.encode(JSON.stringify(message)).length;
+    if (byteLen <= RAW_CAST_BYTE_LIMIT) {
+        await OBR.broadcast.sendMessage(MESSAGE_CHANNEL, message, { destination });
+    } else {
+        await sendCompressedBroadcast(MESSAGE_CHANNEL, message, { destination });
+    }
+}
 
 export interface Target {
     id?: string;
@@ -103,7 +118,7 @@ function copySpellVariables(variables: Variables[], copyDelay: number) {
                 target.count = 1;
             }
             for (let i = 0; i < count - 1; i++) {
-                newVariables.push(variableSet);
+                newVariables.push({ ...variableSet });
             }
         }
         variables.push(...newVariables);
@@ -126,27 +141,6 @@ function applyReplicaDelay(instructions: EffectInstruction[], delayOffset: numbe
             applyReplicaDelay(instruction.instructions, delayOffset);
         }
     }
-}
-
-export function getSpell(spellID: string, isGM: boolean = false): Spell|undefined {
-    if (spellID.startsWith("$.")) {
-        const localSpellID = spellID.substring(2);
-        const spellJSON = localStorage.getItem(
-            isGM ? `${APP_KEY}/spells/${localSpellID}` : `${APP_KEY}/spells/${OBR.room.id}/${localSpellID}`
-        );
-        if (spellJSON == undefined) {
-            return undefined;
-        }
-        const spell = JSON.parse(spellJSON);
-        return spell;
-    }
-    return spells[spellID];
-}
-
-export async function getAllSpellNames(): Promise<string[]> {
-    const metadata = await OBR.scene.getMetadata();
-    const spellList = (metadata[constants.SPELL_LIST_METADATA_KEY] ?? []) as string[];
-    return [...spellIDs, ...spellList.map(spell => `$.${spell}`)];
 }
 
 export function destroySpell(spellID: string, playerID: string, items: Item[], isGM: boolean = false) {
@@ -176,13 +170,14 @@ export function destroySpell(spellID: string, playerID: string, items: Item[], i
     instructions.push(...value?.instructions ?? []);
 
     const message = {
+        castId: createCastId(),
         instructions,
         spellData: {
             name: spellID,
             caster: playerID
         }
     };
-    OBR.broadcast.sendMessage(MESSAGE_CHANNEL, message, { destination: "ALL" });
+    sendCastBroadcast(message, "ALL").catch(() => {});
 }
 
 function enforceSpellRules(targets: Target[], minTargets?: number, maxTargets?: number) {
@@ -302,7 +297,7 @@ export async function doSpell(spellID: string, playerID: string, isGM: boolean) 
     const copyDelay = spell.copy ?? 150;
     const parameterValuesString = localStorage.getItem(`${APP_KEY}/spell-parameters/${spellID}`);
 
-    const parameterValues = parameterValuesString ? JSON.parse(parameterValuesString) : {};
+    const parameterValues = safeJsonParse<Record<string, any>>(parameterValuesString, {});
 
     const playerMetadata = await OBR.player.getMetadata();
     const externalParams = playerMetadata[`${APP_KEY}/spell-parameters`];
@@ -346,8 +341,8 @@ export async function doSpell(spellID: string, playerID: string, isGM: boolean) 
         }
         const replicaInstructions = value?.instructions ?? [];
         // Apply copy delay per replica so sound and video stay synchronized
-        if (copyDelay > 0 && replicaIndex > 0) {
-            applyReplicaDelay(replicaInstructions, copyDelay * replicaIndex);
+        if (effectiveCopyDelay > 0 && replicaIndex > 0) {
+            applyReplicaDelay(replicaInstructions, effectiveCopyDelay * replicaIndex);
         }
         instructions.push(...replicaInstructions);
         for (const interaction of value?.interactions?.ids ?? []) {
@@ -368,17 +363,15 @@ export async function doSpell(spellID: string, playerID: string, isGM: boolean) 
             caster: playerID
         }
     };
-    OBR.broadcast.sendMessage(MESSAGE_CHANNEL, message, { destination: "ALL" });
+    sendCastBroadcast(message, "ALL").catch(() => {});
 
-    // 施放完成後，清空本地目標選取 Marker
-    const localItems = await OBR.scene.local.getItems();
-    const targetHighlights = localItems.filter(item => item.metadata[`${APP_KEY}/target-highlight`] !== undefined);
-    if (targetHighlights.length > 0) {
-        await OBR.scene.local.deleteItems(targetHighlights.map(item => item.id));
+    // Clear target markers cleanly (reuse already-fetched targets instead of a second local.getItems() IPC round-trip)
+    if (targets.length > 0) {
+        OBR.scene.local.deleteItems(targets.map(item => item.id)).catch(() => {});
     }
 
-    // 將工具切換回預設移動模式
-    await OBR.tool.activateTool("com.owlbear-rodeo.move");
+    // Switch back to move tool without blocking cast delivery
+    OBR.tool.activateTool("com.owlbear-rodeo.move").catch(() => {});
 }
 export async function doSpellWithTargets(
     spellID: string,
@@ -402,7 +395,7 @@ export async function doSpellWithTargets(
     const replicationType = spell.replicate ?? "no";
     const copyDelay = spell.copy ?? 150;
     const parameterValuesString = localStorage.getItem(`${APP_KEY}/spell-parameters/${spellID}`);
-    const parameterValues: Record<string, any> = parameterValuesString ? JSON.parse(parameterValuesString) : {};
+    const parameterValues: Record<string, any> = safeJsonParse<Record<string, any>>(parameterValuesString, {});
 
     if (overrideParameters && typeof overrideParameters === "object") {
         Object.assign(parameterValues, overrideParameters);
@@ -450,8 +443,8 @@ export async function doSpellWithTargets(
             return { ok: false, error };
         }
         const replicaInstructions = value?.instructions ?? [];
-        if (copyDelay > 0 && replicaIndex > 0) {
-            applyReplicaDelay(replicaInstructions, copyDelay * replicaIndex);
+        if (effectiveCopyDelay > 0 && replicaIndex > 0) {
+            applyReplicaDelay(replicaInstructions, effectiveCopyDelay * replicaIndex);
         }
         instructions.push(...replicaInstructions);
         for (const interaction of value?.interactions?.ids ?? []) {
@@ -472,7 +465,7 @@ export async function doSpellWithTargets(
             caster: playerID
         }
     };
-    await OBR.broadcast.sendMessage(MESSAGE_CHANNEL, message, { destination: "ALL" });
+    await sendCastBroadcast(message, "ALL");
     return { ok: true };
 }
 // Cast an unsaved draft spell directly onto the current map for testing
@@ -522,8 +515,8 @@ export async function previewSpellOnMap(
             return { ok: false, error };
         }
         const replicaInstructions = value?.instructions ?? [];
-        if (copyDelay > 0 && replicaIndex > 0) {
-            applyReplicaDelay(replicaInstructions, copyDelay * replicaIndex);
+        if (effectiveCopyDelay > 0 && replicaIndex > 0) {
+            applyReplicaDelay(replicaInstructions, effectiveCopyDelay * replicaIndex);
         }
         instructions.push(...replicaInstructions);
         for (const interaction of value?.interactions?.ids ?? []) {
@@ -546,8 +539,6 @@ export async function previewSpellOnMap(
         }
     };
 
-    await OBR.broadcast.sendMessage(MESSAGE_CHANNEL, message, {
-        destination: localOnly ? "LOCAL" : "ALL"
-    });
+    await sendCastBroadcast(message, localOnly ? "LOCAL" : "ALL");
     return { ok: true };
 }

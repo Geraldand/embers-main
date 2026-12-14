@@ -1,7 +1,6 @@
 // src/views/LootModal.tsx
 import { useState, useEffect, useRef } from "react";
 import OBR from "@owlbear-rodeo/sdk";
-import LZString from "lz-string";
 import {
     FaCoins,
     FaWeightHanging,
@@ -42,13 +41,18 @@ import {
     LOOT_PIN_COLORS,
     LOOT_PIN_REVEAL_RADII
 } from "../components/StoryManager/constants";
-import { compressImageFile, compressImageUnderLimit } from "../components/StoryManager/ShopTab";
 import {
+    compressImageFile,
+    compressImageUnderLimit,
     pickLootScenarioSentence,
     ACTIVE_LOOT_STORAGE_KEY,
     getLootSeenTimestamp,
     markLootRevealsSeen
-} from "../components/StoryManager/LootTab";
+} from "../components/StoryManager/storyUtils";
+import {
+    STORY_SYNC_CHANNEL,
+    sendCompressedBroadcast
+} from "../components/StoryManager/storySyncCodec";
 import {
     ImageCropper,
     CroppedImage,
@@ -62,10 +66,9 @@ import {
     ItemRichTextEditor,
     stripRichTextFormatting
 } from "../components/StoryManager/ItemRichText";
-import { downloadFileFromString } from "../utils";
+import { downloadFileFromString, playClickSound, playUiSound } from "../utils";
 
 const SHOP_EVENT_CHANNEL = "com.yourname.character-sheet-extension/shop-events";
-const SYNC_CHANNEL = "eu.armindo.embers/story-sync";
 const META_ID = "com.yourname.character-sheet-extension/metadata";
 const CURR_ID = "com.yourname.character-sheet-extension/currency";
 const INV_ID = "com.yourname.character-sheet-extension/inventory";
@@ -120,44 +123,16 @@ const INVENTORY_CATEGORIES = [
 
 const processedLootTxIds = new Set<string>();
 
-function playClickSound() {
-    try {
-        const audio = new Audio("/click.mp3");
-        audio.volume = 0.15;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
-
 function playItemInspectSound() {
-    try {
-        const audio = new Audio("/quest_check.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/quest_check.mp3", 0.3, 120);
 }
 
-let lastLootTakeSoundTime = 0;
 function playLootTakeSound() {
-    const now = Date.now();
-    if (now - lastLootTakeSoundTime < 220) return;
-    lastLootTakeSoundTime = now;
-    try {
-        const audio = new Audio("/loot_take.mp3");
-        audio.volume = 0.32;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/loot_take.mp3", 0.32, 220);
 }
 
-let lastCoinSoundTime = 0;
 function playCoinDropSound() {
-    const now = Date.now();
-    if (now - lastCoinSoundTime < 220) return;
-    lastCoinSoundTime = now;
-    try {
-        const audio = new Audio("/coin drop.mp3");
-        audio.volume = 0.35;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/coin drop.mp3", 0.35, 220);
 }
 
 // Minimal inline numeric stepper without heavy capsule chrome
@@ -879,8 +854,7 @@ export default function LootModal() {
             isGold,
             logMessage: `${senderName} 贈與了 ${summary} 給 ${recipientName}`
         };
-        const compressed = LZString.compressToUTF16(JSON.stringify(payload));
-        await OBR.broadcast.sendMessage(SYNC_CHANNEL, compressed, { destination: "ALL" });
+        await sendCompressedBroadcast(STORY_SYNC_CHANNEL, payload, { destination: "ALL" });
     };
 
     const handleConsolidateCurrency = async () => {

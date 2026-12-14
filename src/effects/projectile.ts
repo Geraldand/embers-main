@@ -86,8 +86,8 @@ export async function projectile(
     );
     const finalRotation = rotation + (visualOpts?.rotationOffset ?? 0);
 
-    let realDuration = 0;
-    const images: Image[] = [];
+    const persistentImages: Image[] = [];
+    const timedGroups = new Map<number, Image[]>();
     const copies = projectileInfo.copies ?? 1;
 
     for (let i = 0; i < copies; i++) {
@@ -115,12 +115,6 @@ export async function projectile(
             return;
         }
         const { image, effectDuration } = result;
-        if (realDuration == -1 || effectDuration == -1) {
-            realDuration = -1;
-        } else {
-            realDuration = Math.max(realDuration, effectDuration);
-        }
-
         const builtImage = image.build();
         if (projectileInfo.sourceId || projectileInfo.destinationId) {
             builtImage.metadata[spellMetadataKey] = {
@@ -129,15 +123,35 @@ export async function projectile(
                 destinationId: projectileInfo.destinationId
             };
         }
-        images.push(builtImage);
+
+        if (effectDuration <= 0) {
+            persistentImages.push(builtImage);
+        } else {
+            const bucket = timedGroups.get(effectDuration);
+            if (bucket) {
+                bucket.push(builtImage);
+            } else {
+                timedGroups.set(effectDuration, [builtImage]);
+            }
+        }
     }
 
-    if (images.length > 0) {
-        await registerEffect(images, realDuration, spellCaster, {
-            ...visualOpts,
-            pathSource: visualOpts?.pathSource ?? projectileInfo.source,
-            pathDestination: visualOpts?.pathDestination ?? projectileInfo.destination,
-            dpi: projectileInfo.dpi
-        });
+    const sharedVisualOpts: EffectVisualOptions = {
+        ...visualOpts,
+        pathSource: visualOpts?.pathSource ?? projectileInfo.source,
+        pathDestination: visualOpts?.pathDestination ?? projectileInfo.destination,
+        dpi: projectileInfo.dpi
+    };
+
+    const tasks: Promise<void>[] = [];
+    if (persistentImages.length > 0) {
+        tasks.push(registerEffect(persistentImages, -1, spellCaster, sharedVisualOpts));
+    }
+    // Group copies by exact duration so shorter variants unmount at their own end instead of looping
+    for (const [groupDuration, groupImages] of timedGroups.entries()) {
+        tasks.push(registerEffect(groupImages, groupDuration, spellCaster, sharedVisualOpts));
+    }
+    if (tasks.length > 0) {
+        await Promise.all(tasks);
     }
 }

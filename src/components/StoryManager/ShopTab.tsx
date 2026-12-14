@@ -35,17 +35,28 @@ import {
     SHOP_SCENARIO_LABELS,
     LEGACY_THEMES,
     DEFAULT_SHOPKEEPER_DIALOGUE,
-    getRandomScenarioText,
     resolveScenarioKey
 } from "./constants";
-import { downloadFileFromString } from "../../utils";
+import { downloadFileFromString, playClickSound, playUiSound } from "../../utils";
 import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, openGlobalImageViewer } from "./ImageCropper";
 import { StorySelect, ThemeSwatchPicker } from "./StoryDropdown";
+import {
+    ACTIVE_SHOP_STORAGE_KEY,
+    compressImageFile,
+    compressImageUnderLimit,
+    pickShopScenarioSentence
+} from "./storyUtils";
+
+export {
+    ACTIVE_SHOP_STORAGE_KEY,
+    compressImageFile,
+    compressImageUnderLimit,
+    pickShopScenarioSentence
+};
 
 const META_ID = "com.yourname.character-sheet-extension/metadata";
 const CURR_ID = "com.yourname.character-sheet-extension/currency";
 const INV_ID = "com.yourname.character-sheet-extension/inventory";
-export const ACTIVE_SHOP_STORAGE_KEY = "eu.armindo.embers/active-shop-id";
 
 type DialogueMoodKey = keyof ShopkeeperDialogue;
 
@@ -81,114 +92,8 @@ const BUYBACK_MULTIPLIER_OPTIONS = [
     { value: "1", label: "原價 x1.0" }
 ];
 
-function playClickSound() {
-    try {
-        const audio = new Audio("/click.mp3");
-        audio.volume = 0.15;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
-
 function playShopEnterSound() {
-    try {
-        const audio = new Audio("/shop_enter.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
-
-// Compress uploaded image into lightweight WebP data URL
-export function compressImageFile(file: File, maxDimension = 720, quality = 0.8): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            const img = new Image();
-            img.onload = () => {
-                let { width, height } = img;
-                if (width > maxDimension || height > maxDimension) {
-                    if (width > height) {
-                        height = Math.round((height * maxDimension) / width);
-                        width = maxDimension;
-                    } else {
-                        width = Math.round((width * maxDimension) / height);
-                        height = maxDimension;
-                    }
-                }
-                const canvas = document.createElement("canvas");
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext("2d");
-                if (!ctx) {
-                    reject(new Error("Canvas context unavailable"));
-                    return;
-                }
-                ctx.drawImage(img, 0, 0, width, height);
-                resolve(canvas.toDataURL("image/webp", quality));
-            };
-            img.onerror = reject;
-            img.src = e.target?.result as string;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-    });
-}
-// Compress uploaded item image strictly under byte limit so token metadata stays under 16KB
-export function compressImageUnderLimit(
-    file: File,
-    maxBytes = 10000,
-    startDimension = 420
-): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            const img = new Image();
-            img.onload = () => {
-                let dim = startDimension;
-                let quality = 0.78;
-                const canvas = document.createElement("canvas");
-                const ctx = canvas.getContext("2d");
-                if (!ctx) {
-                    reject(new Error("Canvas context unavailable"));
-                    return;
-                }
-
-                let bestResult = "";
-                for (let attempt = 0; attempt < 10; attempt++) {
-                    let { width, height } = img;
-                    if (width > dim || height > dim) {
-                        if (width > height) {
-                            height = Math.max(1, Math.round((height * dim) / width));
-                            width = dim;
-                        } else {
-                            width = Math.max(1, Math.round((width * dim) / height));
-                            height = dim;
-                        }
-                    }
-                    canvas.width = width;
-                    canvas.height = height;
-                    ctx.clearRect(0, 0, width, height);
-                    ctx.drawImage(img, 0, 0, width, height);
-                    const dataUrl = canvas.toDataURL("image/webp", quality);
-                    bestResult = dataUrl;
-
-                    if (new TextEncoder().encode(dataUrl).length <= maxBytes) {
-                        resolve(dataUrl);
-                        return;
-                    }
-                    if (quality > 0.35) {
-                        quality = Number((quality - 0.14).toFixed(2));
-                    } else {
-                        dim = Math.max(96, Math.round(dim * 0.75));
-                    }
-                }
-                resolve(bestResult);
-            };
-            img.onerror = reject;
-            img.src = e.target?.result as string;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-    });
+    playUiSound("/shop_enter.mp3", 0.3, 150);
 }
 const INVENTORY_CATEGORIES = [
     { id: "equipped", name: "裝備中", weight: 0 },
@@ -271,17 +176,6 @@ export const NumberInputBlock = ({ label, value, onChange, min = 0, step = 1, is
         </div>
     );
 };
-
-export function pickShopScenarioSentence(shop?: Shop | null): string {
-    if (!shop) return "正在四處張望...";
-    if (shop.customScenarios && shop.customScenarios.length > 0) {
-        const valid = shop.customScenarios.filter(s => s.trim() !== "");
-        if (valid.length > 0) {
-            return valid[Math.floor(Math.random() * valid.length)];
-        }
-    }
-    return getRandomScenarioText("shop", shop.scenarioKey || "tavern");
-}
 
 export default function ShopTab() {
     const { shops, logs, isGM, saveShops } = useStoryData();

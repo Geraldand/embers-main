@@ -23,6 +23,21 @@ export default defineConfig({
             input: {
                 main: resolve(__dirname, "index.html"),
                 background: resolve(__dirname, "background.html"),
+            },
+            output: {
+                manualChunks(id) {
+                    if (id.includes("effect_record.json")) return "data-effects";
+                    if (id.includes("spells_record.json")) return "data-spells";
+                    if (id.includes("node_modules/react/") || id.includes("node_modules/react-dom/") || id.includes("node_modules/react-router")) {
+                        return "vendor-react";
+                    }
+                    if (id.includes("node_modules/@owlbear-rodeo/sdk")) {
+                        return "vendor-obr";
+                    }
+                    if (id.includes("node_modules/lz-string") || id.includes("node_modules/immer")) {
+                        return "vendor-core";
+                    }
+                }
             }
         }
     }

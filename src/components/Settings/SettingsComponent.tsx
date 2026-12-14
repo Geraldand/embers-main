@@ -41,6 +41,7 @@ import {
     setMasterSoundVolume
 } from "../../utils";
 import { StorySelect, StorySelectOption } from "../StoryManager/StoryDropdown";
+import { storyStore } from "../StoryManager/store";
 import { HelpTip } from "../WorkshopUI";
 
 const SUMMON_RULE_OPTIONS: StorySelectOption[] = [
@@ -115,6 +116,7 @@ export default function Settings() {
     const [masterVolume, setMasterVolume] = useState<number>(() => getMasterSoundVolume());
     const [gridScalingFactor, setGridScalingFactor] = useState<number | null>(null);
     const [keepTargets, setKeepTargets] = useState<boolean>(false);
+    const [lightweightTarget, setLightweightTarget] = useState<boolean>(false);
     const [defaultCaster, setDefaultCaster] = useState<SimplifiedItem[]>([]);
     const [gridScale, setGridScale] = useState<GridScale | null>(null);
 
@@ -143,6 +145,7 @@ export default function Settings() {
         const storedScale = getSettingsValue(LOCAL_STORAGE_KEYS.GRID_SCALING_FACTOR);
         setGridScalingFactor(typeof storedScale === "number" && storedScale > 0 ? storedScale : null);
         setKeepTargets(Boolean(getSettingsValue(LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS)));
+        setLightweightTarget(Boolean(getSettingsValue(LOCAL_STORAGE_KEYS.LIGHTWEIGHT_TARGET_MARKER)));
         const storedCaster = getSettingsValue(LOCAL_STORAGE_KEYS.DEFAULT_CASTER);
         setDefaultCaster(Array.isArray(storedCaster) ? storedCaster : []);
         setMasterVolume(getMasterSoundVolume());
@@ -150,6 +153,10 @@ export default function Settings() {
 
     useEffect(() => {
         reloadSettings();
+        storyStore
+            .ensureReady("ui")
+            .then(() => setBackupSummary(getEmbersBackupSummary()))
+            .catch(() => {});
     }, [reloadSettings]);
 
     useEffect(() => {
@@ -197,6 +204,12 @@ export default function Settings() {
     const handleKeepTargetsChange = (next: boolean) => {
         setKeepTargets(next);
         setSettingsValue(LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS, next);
+    };
+
+    const handleLightweightTargetChange = (next: boolean) => {
+        setLightweightTarget(next);
+        setSettingsValue(LOCAL_STORAGE_KEYS.LIGHTWEIGHT_TARGET_MARKER, next);
+        flashNote(next ? "已切換為輕量向量準心（零影片解碼）" : "已切換回動態法陣目標標記");
     };
 
     const handleSetCasterFromSelection = async () => {
@@ -479,6 +492,17 @@ export default function Settings() {
                         </span>
                     </div>
                     <ToggleSwitch checked={keepTargets} onChange={handleKeepTargetsChange} />
+                </div>
+
+                {/* Lightweight Vector Target Marker */}
+                <div className="p-3 rounded-xl bg-panel-base border border-panel-inactive/70 flex items-center justify-between gap-3">
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                        <span className="text-xs font-bold text-white">輕量目標準心（效能模式）</span>
+                        <span className="text-[10px] text-gray-400 leading-relaxed">
+                            開啟後選取棋子改用零解碼延遲的向量準心，適合中低階裝置或大量多目標施法。
+                        </span>
+                    </div>
+                    <ToggleSwitch checked={lightweightTarget} onChange={handleLightweightTargetChange} />
                 </div>
             </div>
 

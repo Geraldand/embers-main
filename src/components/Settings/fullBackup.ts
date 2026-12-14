@@ -151,6 +151,7 @@ export async function collectFullEmbersBackup(
     };
 
     if (selection.includeStory) {
+        await storyStore.ensureReady("ui");
         payload.storyData = JSON.parse(JSON.stringify(storyStore.data));
     }
 
@@ -222,6 +223,7 @@ export async function restoreFullEmbersBackup(
             : null;
 
     if (selection.includeStory && incomingStory && isGM) {
+        await storyStore.ensureReady("ui");
         storyStore.importData(incomingStory);
         restoredParts.push("故事商店與戰利品");
     }

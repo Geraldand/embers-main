@@ -2,8 +2,6 @@ import "./AssetPicker.css";
 
 import { CSSProperties, useCallback, useMemo } from "react";
 import OBR, { ImageAssetType, ImageDownload } from "@owlbear-rodeo/sdk";
-
-import { Button } from "@mui/material";
 import { SimplifiedItem } from "../types/misc";
 
 export interface AssetPickerProps {
@@ -29,22 +27,17 @@ export default function AssetPicker(props: AssetPickerProps) {
         return `Select asset (${props.value.map(asset => asset.name).join(", ")})`;
     }, [props.value]);
 
-    return <Button
-        style={props.style}
-        onClick={handlePickAsset}
-        variant="outlined"
-        color="primary"
-        title={title}
-    >
-        <span style={{
-            display: "inline-block",
-            maxWidth: "100%",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            verticalAlign: "middle"
-        }}>
-            { title }
-        </span>
-    </Button>;
+    return (
+        <button
+            type="button"
+            style={props.style}
+            onClick={handlePickAsset}
+            title={title}
+            className="px-2.5 py-1 rounded-lg border border-panel-active/60 text-xs font-bold text-[#bb99ff] hover:bg-panel-active/15 transition-colors outline-none max-w-full"
+        >
+            <span className="inline-block max-w-full overflow-hidden text-ellipsis whitespace-nowrap align-middle">
+                {title}
+            </span>
+        </button>
+    );
 }

@@ -28,34 +28,34 @@ import {
     LOOT_SCENARIOS,
     LOOT_SCENARIO_LABELS,
     LEGACY_THEMES,
-    getRandomScenarioText,
     resolveScenarioKey
 } from "./constants";
-import { compressImageFile } from "./ShopTab";
+import {
+    ACTIVE_LOOT_STORAGE_KEY,
+    LOOT_SEEN_MAP_PREFIX,
+    compressImageFile,
+    getLootSeenTimestamp,
+    markLootRevealsSeen,
+    pickLootScenarioSentence
+} from "./storyUtils";
 import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, openGlobalImageViewer } from "./ImageCropper";
 import { StorySelect, ThemeSwatchPicker } from "./StoryDropdown";
-import { downloadFileFromString } from "../../utils";
+import { downloadFileFromString, playClickSound, playUiSound } from "../../utils";
+
+export {
+    ACTIVE_LOOT_STORAGE_KEY,
+    LOOT_SEEN_MAP_PREFIX,
+    getLootSeenTimestamp,
+    markLootRevealsSeen,
+    pickLootScenarioSentence
+};
 
 const META_ID = "com.yourname.character-sheet-extension/metadata";
 const CURR_ID = "com.yourname.character-sheet-extension/currency";
 const INV_ID = "com.yourname.character-sheet-extension/inventory";
-export const ACTIVE_LOOT_STORAGE_KEY = "eu.armindo.embers/active-loot-id";
-export const LOOT_SEEN_MAP_PREFIX = "eu.armindo.embers/loot-seen-reveal/";
-
-function playClickSound() {
-    try {
-        const audio = new Audio("/click.mp3");
-        audio.volume = 0.15;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
 
 function playLootOpenSound() {
-    try {
-        const audio = new Audio("/loot_open.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/loot_open.mp3", 0.3, 150);
 }
 
 const INVENTORY_CATEGORIES = [
@@ -100,34 +100,6 @@ function readValidTokenInventory(token: any): any[] {
             item.name.trim().length > 0 &&
             (item.quantity === undefined || Number(item.quantity) > 0)
     );
-}
-
-export function getLootSeenTimestamp(sourceId: string): number {
-    try {
-        const raw = localStorage.getItem(`${LOOT_SEEN_MAP_PREFIX}${sourceId}`);
-        return raw ? Number(raw) || 0 : 0;
-    } catch {
-        return 0;
-    }
-}
-
-export function markLootRevealsSeen(sourceId: string): void {
-    try {
-        localStorage.setItem(`${LOOT_SEEN_MAP_PREFIX}${sourceId}`, String(Date.now()));
-    } catch {
-        // Ignore storage errors
-    }
-}
-
-export function pickLootScenarioSentence(source?: LootSource | null): string {
-    if (!source) return "正在搜尋周遭線索...";
-    if (source.customScenarios && source.customScenarios.length > 0) {
-        const valid = source.customScenarios.filter(s => s.trim() !== "");
-        if (valid.length > 0) {
-            return valid[Math.floor(Math.random() * valid.length)];
-        }
-    }
-    return getRandomScenarioText("loot", source.scenarioKey || "corpse");
 }
 
 export default function LootTab() {

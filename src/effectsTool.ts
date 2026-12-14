@@ -8,13 +8,17 @@ import {
     setSettingsValue
 } from "./components/Settings/settings";
 import OBR, { Image, Item, Vector2, buildImage, isImage } from "@owlbear-rodeo/sdk";
-import { APP_KEY, ASSET_LOCATION } from "./config";
+import { APP_KEY } from "./config";
+import { constants } from "./constants";
 import { destroySpell, doSpell, getSpell } from "./effects/spells";
 import {
     broadcastPrewarmAssets,
     effectMetadataKey,
+    getDistance,
     getEffect,
-    prefetchAssets,
+    getEffectURL,
+    getVariantName,
+    prewarmCanvasVideos,
     spellMetadataKey
 } from "./effects/effects";
 import { resolveSimpleValue } from "./effects/blueprint";
@@ -22,7 +26,6 @@ import { Variables } from "./types/blueprint";
 import { MessageType } from "./types/messageListener";
 import { getItemSize, preloadSound, safeJsonParse } from "./utils";
 import { log_error } from "./logging";
-import { spellPopoverId } from "./views/SpellSelectionPopover";
 
 export const toolID = `${APP_KEY}/effect-tool`;
 export const toolMetadataSelectedSpell = `${APP_KEY}/selected-spell`;
@@ -39,7 +42,8 @@ export const previousToolMetadataKey = `${APP_KEY}/previous-tool`;
 export const playerSelectedTargetsMetadataKey = `${APP_KEY}/selected-targets`;
 export const defaultCasterMenuId = `${APP_KEY}/default-caster-menu`;
 
-const workshopModalID = `${APP_KEY}/new-spell`;
+const workshopModalID = constants.NEW_SPELL_MODAL_ID;
+const spellPopoverId = constants.SPELL_POPOVER_ID;
 
 // Inline monochrome SVG icons matching Owlbear Rodeo native toolbar style
 const CLEAR_ACTIVE_SPELLS_ICON =
@@ -60,13 +64,42 @@ export interface TargetHighlightMetadata {
 }
 
 let isCastingLocked = false;
+let currentSelectedSpellName: string | undefined;
+let cachedDpi = 150;
+let cachedTargets: Image[] | null = null;
+
+function isLightweightTargetEnabled(): boolean {
+    return Boolean(getSettingsValue(LOCAL_STORAGE_KEYS.LIGHTWEIGHT_TARGET_MARKER));
+}
+
+function getTargetAssetConfig(isFirst: boolean) {
+    if (isLightweightTargetEnabled()) {
+        return {
+            url: `${window.location.origin}/${isFirst ? "first-" : ""}target.svg`,
+            width: 360,
+            height: 360,
+            dpi: 360,
+            offset: 180,
+            mime: "image/svg+xml"
+        };
+    }
+    return {
+        url: `${window.location.origin}/${isFirst ? "first-" : ""}target.webm`,
+        width: 1000,
+        height: 1000,
+        dpi: 1000,
+        offset: 500,
+        mime: "video/webm"
+    };
+}
 
 function deactivateTool() {
     OBR.scene.local.getItems().then(items => {
         const targets = items.filter(item => item.metadata[targetHighlightMetadataKey] != undefined);
         if (targets.length > 0) {
-            OBR.scene.local.deleteItems(targets.map(item => item.id));
+            OBR.scene.local.deleteItems(targets.map(item => item.id)).catch(() => {});
         }
+        cachedTargets = [];
         const keepTargets = getSettingsValue(LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS);
         if (keepTargets && targets.length > 0) {
             // Store only minimal coordinates to keep player metadata lightweight
@@ -101,16 +134,17 @@ function buildTarget(
     attachedTo?: string,
     count?: number
 ) {
+    const asset = getTargetAssetConfig(isFirst);
     const target = buildImage(
         {
-            url: `${window.location.origin}/${isFirst ? "first-" : ""}target.webm`,
-            width: 1000,
-            height: 1000,
-            mime: "video/webm"
+            url: asset.url,
+            width: asset.width,
+            height: asset.height,
+            mime: asset.mime
         },
         {
-            dpi: 1000,
-            offset: { x: 500, y: 500 }
+            dpi: asset.dpi,
+            offset: { x: asset.offset, y: asset.offset }
         }
     )
         .scale({ x: scale, y: scale })
@@ -150,13 +184,17 @@ async function incrementTargetCount(target: Image) {
 
 async function removeTarget(target: Image, targets: Image[]) {
     if (targets.length >= 2 && getTargetID(target) === getTargetID(targets[0])) {
-        OBR.scene.local.updateItems<Image>([targets[1].id], items => {
-            if (items[0]) {
-                items[0].image.url = `${window.location.origin}/first-target.webm`;
-            }
-        });
+        const firstAsset = getTargetAssetConfig(true);
+        await OBR.scene.local
+            .updateItems<Image>([targets[1].id], items => {
+                if (items[0]) {
+                    items[0].image.url = firstAsset.url;
+                    items[0].image.mime = firstAsset.mime;
+                }
+            })
+            .catch(() => {});
     }
-    OBR.scene.local.deleteItems([target.id]);
+    await OBR.scene.local.deleteItems([target.id]).catch(() => {});
 }
 
 function buildSpellPrefetchVars(spell: any, spellName: string): Variables {
@@ -175,15 +213,26 @@ function buildSpellPrefetchVars(spell: any, spellName: string): Variables {
     return { ...vars, ...saved };
 }
 
-function collectSpellPrefetchAssets(
+// Collect ONLY exact minimal assets to prewarm without flooding all 5-20 distance variants
+function collectExactSpellAssets(
     blueprints: any[] | undefined,
     vars: Variables,
     videoUrls: Set<string>,
-    soundUrls: Set<string>
+    soundUrls: Set<string>,
+    aimDistanceSquares?: number
 ) {
     if (!Array.isArray(blueprints)) return;
     for (const bp of blueprints) {
         if (!bp) continue;
+        if (bp.disabled !== undefined) {
+            const disabledStr = JSON.stringify(bp.disabled);
+            if (!disabledStr.includes("target")) {
+                const disabledRes = resolveSimpleValue<boolean>(bp.disabled, "disabled", "boolean", vars);
+                if (!disabledRes.error && disabledRes.value === true) {
+                    continue;
+                }
+            }
+        }
         if (bp.sound !== undefined) {
             const soundRes = resolveSimpleValue<string>(bp.sound, "sound", "string", vars);
             if (!soundRes.error && soundRes.value && soundRes.value !== "none") {
@@ -197,31 +246,76 @@ function collectSpellPrefetchAssets(
                 }
             }
         }
+
         if (bp.customAsset?.url && typeof bp.customAsset.url === "string") {
             videoUrls.add(bp.customAsset.url);
-        } else if (bp.id !== undefined) {
+        } else if (bp.id !== undefined && videoUrls.size < 3) {
             const idRes = resolveSimpleValue<string>(bp.id, "ID", "string", vars);
             if (!idRes.error && idRes.value && idRes.value !== "none") {
                 const effect = getEffect(idRes.value);
                 if (effect) {
-                    for (const variant of Object.values(effect.variants)) {
-                        for (const name of variant.name) {
-                            videoUrls.add(`${ASSET_LOCATION}/${effect.basename}_${name}.webm`);
+                    if (effect.type === "TARGET" || effect.type === "WALL") {
+                        // Only warm projectile/beam once we know the actual target distance
+                        if (aimDistanceSquares !== undefined && aimDistanceSquares > 0) {
+                            const variantName = getVariantName(idRes.value, aimDistanceSquares * effect.dpi);
+                            if (variantName) {
+                                const url = getEffectURL(idRes.value, variantName, 0);
+                                if (url) videoUrls.add(url);
+                            }
+                        }
+                    } else {
+                        // CIRCLE / CONE: resolve exact configured size or pick the closest single default variant
+                        const rawSize =
+                            (typeof bp.effectProperties?.size === "number" ? bp.effectProperties.size : undefined) ??
+                            Number(vars.size ?? vars.radius ?? vars.length ?? 3);
+                        const approxSquares = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 3;
+                        const variantName = getVariantName(idRes.value, approxSquares * effect.dpi);
+                        if (variantName) {
+                            const url = getEffectURL(idRes.value, variantName, 0);
+                            if (url) videoUrls.add(url);
                         }
                     }
                 }
             }
         }
+
         if (Array.isArray(bp.blueprints)) {
-            collectSpellPrefetchAssets(bp.blueprints, vars, videoUrls, soundUrls);
+            collectExactSpellAssets(bp.blueprints, vars, videoUrls, soundUrls, aimDistanceSquares);
         }
     }
 }
 
-export function setSelectedSpell(spellName: string) {
-    OBR.player.setMetadata({ [toolMetadataSelectedSpell]: spellName }).catch(() => {});
-    OBR.tool.setMetadata(toolID, { [toolMetadataSelectedSpell]: spellName }).catch(() => {});
+// Gently warm the exact projectile/beam variant once the GM picks target #2 (1 file, zero storm)
+function prewarmAimedDistanceVariant(sourcePos: Vector2, destPos: Vector2) {
+    const spellName = currentSelectedSpellName;
+    if (!spellName) return;
+    const distSquares = Math.max(0.5, getDistance(sourcePos, destPos) / (cachedDpi || 150));
 
+    OBR.player
+        .getRole()
+        .then(role => {
+            const isGM = role === "GM";
+            const spell = getSpell(spellName, isGM);
+            if (!spell) return;
+
+            const vars = buildSpellPrefetchVars(spell, spellName);
+            const videoUrls = new Set<string>();
+            const soundUrls = new Set<string>();
+            collectExactSpellAssets(spell.blueprints, vars, videoUrls, soundUrls, distSquares);
+
+            const videoList = Array.from(videoUrls).slice(0, 2);
+            if (videoList.length > 0) {
+                prewarmCanvasVideos(videoList, "high").catch(() => {});
+                if (isGM) {
+                    broadcastPrewarmAssets(videoList, [], "high", false).catch(() => {});
+                }
+            }
+        })
+        .catch(() => {});
+}
+
+export function prewarmSelectedSpellInBackground(spellName: string) {
+    currentSelectedSpellName = spellName;
     OBR.player.getRole().then(role => {
         const isGM = role === "GM";
         const spell = getSpell(spellName, isGM);
@@ -230,23 +324,31 @@ export function setSelectedSpell(spellName: string) {
         const vars = buildSpellPrefetchVars(spell, spellName);
         const videoUrls = new Set<string>();
         const soundUrls = new Set<string>();
-        collectSpellPrefetchAssets(spell.blueprints, vars, videoUrls, soundUrls);
-        collectSpellPrefetchAssets(spell.onDestroyBlueprints, vars, videoUrls, soundUrls);
+        collectExactSpellAssets(spell.blueprints, vars, videoUrls, soundUrls);
+        collectExactSpellAssets(spell.onDestroyBlueprints, vars, videoUrls, soundUrls);
 
-        const videoList = Array.from(videoUrls);
+        const videoList = Array.from(videoUrls).slice(0, 2);
         const soundList = Array.from(soundUrls);
 
-        if (videoList.length > 0) {
-            prefetchAssets(videoList, false).catch(e => log_error("Prefetch spell assets failed", e));
-        }
+        // Preload sounds directly inside background.html where Web Audio actually executes casts
         for (const s of soundList) {
             preloadSound(s, false).catch(() => {});
         }
-        // Immediately notify remote players to prewarm while GM aims targets
+        // Gently warm at most 1-2 known non-distance-dependent videos inside background.html
+        if (videoList.length > 0) {
+            prewarmCanvasVideos(videoList, "high").catch(() => {});
+        }
         if (isGM && (videoList.length > 0 || soundList.length > 0)) {
-            broadcastPrewarmAssets(videoList, soundList, "high", true).catch(() => {});
+            broadcastPrewarmAssets(videoList, soundList, "high", false).catch(() => {});
         }
     });
+}
+
+export function setSelectedSpell(spellName: string) {
+    currentSelectedSpellName = spellName;
+    OBR.player.setMetadata({ [toolMetadataSelectedSpell]: spellName }).catch(() => {});
+    OBR.tool.setMetadata(toolID, { [toolMetadataSelectedSpell]: spellName }).catch(() => {});
+    prewarmSelectedSpellInBackground(spellName);
 }
 
 export function getTargetHighlightMetadata(item: Item): TargetHighlightMetadata | undefined {
@@ -269,11 +371,24 @@ export function getTargetCount(item: Item) {
     return getTargetHighlightMetadata(item)?.count;
 }
 
-export async function getSortedTargets() {
-    const items = await OBR.scene.local.getItems();
+function extractSortedTargets(items: Item[]): Image[] {
     return items
         .filter(item => isImage(item) && getTargetHighlightMetadata(item) != undefined)
         .sort((a, b) => (getTargetID(a) ?? 0) - (getTargetID(b) ?? 0)) as Image[];
+}
+
+export async function getSortedTargets() {
+    const items = await OBR.scene.local.getItems();
+    const sorted = extractSortedTargets(items);
+    cachedTargets = sorted;
+    return sorted;
+}
+
+async function getFastSortedTargets(): Promise<Image[]> {
+    if (cachedTargets !== null) {
+        return cachedTargets;
+    }
+    return getSortedTargets();
 }
 
 async function getPointerPosition(position: Vector2, snapToGrid: boolean) {
@@ -340,6 +455,40 @@ export function setupEffectsTool(playerRole: "GM" | "PLAYER", playerID: string) 
     }
 
     let cancelled = false;
+    cachedTargets = null;
+
+    OBR.scene.grid.getDpi().then(dpi => {
+        if (!cancelled && dpi > 0) cachedDpi = dpi;
+    });
+    OBR.player.getMetadata().then(meta => {
+        if (!cancelled && typeof meta?.[toolMetadataSelectedSpell] === "string") {
+            currentSelectedSpellName = meta[toolMetadataSelectedSpell] as string;
+        }
+    });
+
+    const unsubGrid = OBR.scene.grid.onChange(grid => {
+        if (grid.dpi > 0) cachedDpi = grid.dpi;
+    });
+
+    const unsubLocal = OBR.scene.local.onChange(items => {
+        cachedTargets = extractSortedTargets(items);
+    });
+
+    const unsubPlayerMeta = OBR.player.onChange(player => {
+        if (typeof player.metadata?.[toolMetadataSelectedSpell] === "string") {
+            currentSelectedSpellName = player.metadata[toolMetadataSelectedSpell] as string;
+        }
+    });
+
+    // Gently prewarm the 2 target reticle WebM files ONCE on scene load so the first token click is instant
+    const targetWarmTimer = window.setTimeout(() => {
+        if (cancelled || isLightweightTargetEnabled()) return;
+        prewarmCanvasVideos(
+            [`${window.location.origin}/first-target.webm`, `${window.location.origin}/target.webm`],
+            "background",
+            900
+        ).catch(() => {});
+    }, 450);
 
     getGlobalSettingsValue(GLOBAL_STORAGE_KEYS.PLAYERS_CAN_CAST_SPELLS).then(() => {
         if (cancelled) return;
@@ -377,10 +526,13 @@ export function setupEffectsTool(playerRole: "GM" | "PLAYER", playerID: string) 
     const unsubTool = OBR.tool.onToolChange(async tool => {
         if (tool !== toolID) return;
 
-        prefetchAssets([
-            `${window.location.origin}/target.webm`,
-            `${window.location.origin}/first-target.webm`
-        ]).catch(e => log_error("Prefetch targets failed", e));
+        if (!isLightweightTargetEnabled()) {
+            prewarmCanvasVideos(
+                [`${window.location.origin}/first-target.webm`, `${window.location.origin}/target.webm`],
+                "high",
+                700
+            ).catch(() => {});
+        }
 
         if (getSettingsValue(LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS)) {
             const [metadata, existingItems] = await Promise.all([
@@ -418,6 +570,11 @@ export function setupEffectsTool(playerRole: "GM" | "PLAYER", playerID: string) 
 
     return () => {
         cancelled = true;
+        window.clearTimeout(targetWarmTimer);
+        cachedTargets = null;
+        unsubGrid();
+        unsubLocal();
+        unsubPlayerMeta();
         unsubTool();
     };
 }
@@ -511,6 +668,7 @@ async function setupToolActions(playerRole: "GM" | "PLAYER", playerID: string) {
                 if (targets.length > 0) {
                     OBR.scene.local.deleteItems(targets.map(item => item.id));
                 }
+                cachedTargets = [];
             });
         }
     });
@@ -580,7 +738,7 @@ async function setupTargetToolModes() {
                 event.target &&
                 (event.target.layer === "CHARACTER" || event.target.layer === "DRAWING")
             ) {
-                getSortedTargets().then(targets => {
+                getFastSortedTargets().then(targets => {
                     const selected: Image | undefined = targets.find(
                         image => image.attachedTo === event.target!.id
                     );
@@ -595,7 +753,11 @@ async function setupTargetToolModes() {
                             targets.length === 0,
                             event.target!.id
                         );
-                        OBR.scene.local.addItems([targetHighlight]);
+                        cachedTargets = [...targets, targetHighlight];
+                        OBR.scene.local.addItems([targetHighlight]).catch(() => {});
+                        if (targets.length >= 1) {
+                            prewarmAimedDistanceVariant(targets[0].position, event.target!.position);
+                        }
                     } else {
                         incrementTargetCount(selected);
                     }
@@ -608,7 +770,7 @@ async function setupTargetToolModes() {
                 incrementTargetCount(event.target as Image);
             } else {
                 Promise.all([
-                    getSortedTargets(),
+                    getFastSortedTargets(),
                     getPointerPosition(event.pointerPosition, !event.shiftKey)
                 ]).then(([targets, position]) => {
                     const nextId =
@@ -619,7 +781,11 @@ async function setupTargetToolModes() {
                         position,
                         targets.length === 0
                     );
-                    OBR.scene.local.addItems([targetHighlight]);
+                    cachedTargets = [...targets, targetHighlight];
+                    OBR.scene.local.addItems([targetHighlight]).catch(() => {});
+                    if (targets.length >= 1) {
+                        prewarmAimedDistanceVariant(targets[0].position, position);
+                    }
                 });
             }
         },
@@ -660,7 +826,7 @@ async function setupTargetToolModes() {
                 event.target &&
                 (event.target.layer === "CHARACTER" || event.target.layer === "DRAWING")
             ) {
-                getSortedTargets().then(targets => {
+                getFastSortedTargets().then(targets => {
                     const selected: Image | undefined = targets.find(
                         image => image.attachedTo === event.target!.id
                     );
@@ -669,7 +835,7 @@ async function setupTargetToolModes() {
                     }
                 });
             } else if (event.target && getTargetHighlightMetadata(event.target) != undefined) {
-                getSortedTargets().then(targets => {
+                getFastSortedTargets().then(targets => {
                     removeTarget(event.target as Image, targets);
                 });
             }
@@ -699,7 +865,23 @@ export async function setupDefaultCasterMenuOption() {
             if (selection == undefined) return;
 
             const items = await OBR.scene.items.getItems(selection);
-            setSettingsValue(LOCAL_STORAGE_KEYS.DEFAULT_CASTER, items);
+            // Strip bloated third-party metadata before saving into localStorage
+            const minimal = items
+                .filter(item => isImage(item))
+                .map(item => ({
+                    name: item.name,
+                    image: item.image,
+                    grid: item.grid,
+                    scale: item.scale,
+                    rotation: item.rotation,
+                    visible: item.visible,
+                    locked: item.locked,
+                    text: item.text,
+                    textItemType: item.textItemType,
+                    description: item.description,
+                    type: "CHARACTER"
+                }));
+            setSettingsValue(LOCAL_STORAGE_KEYS.DEFAULT_CASTER, minimal);
             OBR.broadcast.sendMessage(SETTINGS_CHANNEL, {}, { destination: "LOCAL" });
         }
     });

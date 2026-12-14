@@ -19,7 +19,7 @@ import {
 import { Recap } from "./StoryManager/types";
 import { useStoryData } from "./StoryManager/store";
 import { LEGACY_THEMES } from "./StoryManager/constants";
-import { compressImageFile } from "./StoryManager/ShopTab";
+import { compressImageFile } from "./StoryManager/storyUtils";
 import {
     ImageCropper,
     CroppedImage,

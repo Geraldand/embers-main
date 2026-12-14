@@ -1,77 +1,115 @@
 import "./index.css";
 
-import { Box, CssBaseline, ThemeProvider } from "@mui/material";
+import { Component, lazy, ReactNode, Suspense, useEffect, useMemo } from "react";
 import { BrowserRouter, Route, Routes, useSearchParams } from "react-router";
-import { StrictMode, useEffect, useMemo, useState } from "react";
-import { darkTheme, lightTheme } from "./config/theme.ts";
-
-import { BaseOBRProvider } from "./react-obr/providers/BaseOBRProvider.tsx";
-import Docs from "./views/Docs.tsx";
-import Listings from "./views/Listings.tsx";
-import Main from "./views/Main.tsx";
-import NewSpellModal from "./views/NewSpellModal.tsx";
-import OBR from "@owlbear-rodeo/sdk";
-import SpellSelectionPopover from "./views/SpellSelectionPopover.tsx";
-import Tutorials from "./views/Tutorials.tsx";
 import { createRoot, Root } from "react-dom/client";
-import { log_error } from "./logging.ts";
+import { BaseOBRProvider } from "./react-obr/providers/BaseOBRProvider.tsx";
 import { setupAudioUnlock } from "./utils.ts";
-import LegacyReaderModal from "./views/LegacyReaderModal.tsx";
-import ShopModal from "./views/ShopModal.tsx";
-import LootModal from "./views/LootModal.tsx";
-import ImageViewerModal from "./views/ImageViewerModal.tsx";
+
+const Main = lazy(() => import("./views/Main.tsx"));
+const SpellSelectionPopover = lazy(() => import("./views/SpellSelectionPopover.tsx"));
+const NewSpellModal = lazy(() => import("./views/NewSpellModal.tsx"));
+const LegacyReaderModal = lazy(() => import("./views/LegacyReaderModal.tsx"));
+const ShopModal = lazy(() => import("./views/ShopModal.tsx"));
+const LootModal = lazy(() => import("./views/LootModal.tsx"));
+const ImageViewerModal = lazy(() => import("./views/ImageViewerModal.tsx"));
+const Docs = lazy(() => import("./views/Docs.tsx"));
+const Listings = lazy(() => import("./views/Listings.tsx"));
+const Tutorials = lazy(() => import("./views/Tutorials.tsx"));
+
+function LoadingShell() {
+    return (
+        <div className="h-screen w-full bg-panel-base flex items-center justify-center">
+            <div className="w-5 h-5 rounded-full border-2 border-panel-active border-t-transparent animate-spin" />
+        </div>
+    );
+}
+
+class AppErrorBoundary extends Component<
+    { children: ReactNode },
+    { error: Error | null }
+> {
+    constructor(props: { children: ReactNode }) {
+        super(props);
+        this.state = { error: null };
+    }
+
+    static getDerivedStateFromError(error: Error) {
+        return { error };
+    }
+
+    componentDidCatch(error: Error) {
+        console.error("[Embers] UI render error:", error);
+    }
+
+    render() {
+        if (this.state.error) {
+            return (
+                <div className="h-screen w-full bg-panel-base text-white p-4 flex flex-col items-center justify-center gap-3 text-center">
+                    <div className="text-sm font-bold text-rose-300">介面載入發生錯誤</div>
+                    <div className="text-xs text-gray-300 break-all max-w-full bg-black/30 rounded-lg p-2.5 font-mono">
+                        {this.state.error.message || String(this.state.error)}
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="px-4 py-1.5 rounded-lg bg-panel-active text-xs font-bold text-white"
+                    >
+                        重新載入
+                    </button>
+                </div>
+            );
+        }
+        return this.props.children;
+    }
+}
 
 let root: Root | null = null;
 
 function ExtensionMultiplexer() {
     const [searchParams] = useSearchParams();
-    const [ready, setReady] = useState(false);
-    const [themeMode, setThemeMode] = useState<"DARK" | "LIGHT">("DARK");
-    
-    if (searchParams.get("view") === "legacy-reader") {
-        return <LegacyReaderModal />;
-    }
-    if (searchParams.get("view") === "shop-modal") {
-        return <ShopModal />;
-    }
-    if (searchParams.get("view") === "loot-modal") {
-        return <LootModal />;
-    }
-    if (searchParams.get("view") === "image-viewer") {
-        return <ImageViewerModal />;
-    }
-    
-    useEffect(() => {
-        if (!ready) return;
-        try {
-            OBR.theme.getTheme().then((theme) => {
-                setThemeMode(theme.mode);
-            });
-            OBR.theme.onChange((theme) => {
-                setThemeMode(theme.mode);
-            });
-        } catch (error) {
-            log_error(error);
-            setReady(false);
-        }
-    }, [searchParams, ready]);
+    const viewParam = searchParams.get("view");
+    const hasObrRef = Boolean(searchParams.get("obrref"));
 
     useEffect(() => {
         setupAudioUnlock();
-        return OBR.onReady(() => {
-            setReady(true);
-        });
     }, []);
 
-    const children = useMemo(() => {
-        if (searchParams.get("obrref")) {
+    const content = useMemo(() => {
+        if (viewParam === "legacy-reader") {
+            return (
+                <Suspense fallback={<LoadingShell />}>
+                    <LegacyReaderModal />
+                </Suspense>
+            );
+        }
+        if (viewParam === "shop-modal") {
+            return (
+                <Suspense fallback={<LoadingShell />}>
+                    <ShopModal />
+                </Suspense>
+            );
+        }
+        if (viewParam === "loot-modal") {
+            return (
+                <Suspense fallback={<LoadingShell />}>
+                    <LootModal />
+                </Suspense>
+            );
+        }
+        if (viewParam === "image-viewer") {
+            return (
+                <Suspense fallback={<LoadingShell />}>
+                    <ImageViewerModal />
+                </Suspense>
+            );
+        }
+
+        if (hasObrRef) {
             return (
                 <BaseOBRProvider>
-                    <ThemeProvider
-                        theme={themeMode === "DARK" ? darkTheme : lightTheme}
-                    >
-                        <CssBaseline />
-                        <Box sx={{ height: "100vh" }}>
+                    <div className="h-screen w-full bg-panel-base text-white">
+                        <Suspense fallback={<LoadingShell />}>
                             <Routes>
                                 <Route index element={<Main />} />
                                 <Route
@@ -83,22 +121,25 @@ function ExtensionMultiplexer() {
                                     element={<NewSpellModal />}
                                 />
                             </Routes>
-                        </Box>
-                    </ThemeProvider>
+                        </Suspense>
+                    </div>
                 </BaseOBRProvider>
             );
         }
-        return (
-            <Routes>
-                <Route index element={<Docs />} />
-                <Route path="tutorials" element={<Tutorials />} />
-                <Route path="listings" element={<Listings />} />
-                <Route element={<LegacyReaderModal />} path="legacy-reader" />
-            </Routes>
-        );
-    }, [searchParams, themeMode]);
 
-    return children;
+        return (
+            <Suspense fallback={<LoadingShell />}>
+                <Routes>
+                    <Route index element={<Docs />} />
+                    <Route path="tutorials" element={<Tutorials />} />
+                    <Route path="listings" element={<Listings />} />
+                    <Route path="legacy-reader" element={<LegacyReaderModal />} />
+                </Routes>
+            </Suspense>
+        );
+    }, [viewParam, hasObrRef]);
+
+    return <AppErrorBoundary>{content}</AppErrorBoundary>;
 }
 
 const params = new URLSearchParams(window.location.search);
@@ -108,40 +149,46 @@ if (!root) {
     root = createRoot(rootElement);
 }
 
-if (params.get("view") === "legacy-reader") {
+const initialView = params.get("view");
+if (initialView === "legacy-reader") {
+    setupAudioUnlock();
     root.render(
-        <ThemeProvider theme={darkTheme}>
-            <CssBaseline />
-            <LegacyReaderModal />
-        </ThemeProvider>
+        <AppErrorBoundary>
+            <Suspense fallback={<LoadingShell />}>
+                <LegacyReaderModal />
+            </Suspense>
+        </AppErrorBoundary>
     );
-} else if (params.get("view") === "shop-modal") {
+} else if (initialView === "shop-modal") {
+    setupAudioUnlock();
     root.render(
-        <ThemeProvider theme={darkTheme}>
-            <CssBaseline />
-            <ShopModal />
-        </ThemeProvider>
+        <AppErrorBoundary>
+            <Suspense fallback={<LoadingShell />}>
+                <ShopModal />
+            </Suspense>
+        </AppErrorBoundary>
     );
-} else if (params.get("view") === "loot-modal") {
+} else if (initialView === "loot-modal") {
+    setupAudioUnlock();
     root.render(
-        <ThemeProvider theme={darkTheme}>
-            <CssBaseline />
-            <LootModal />
-        </ThemeProvider>
+        <AppErrorBoundary>
+            <Suspense fallback={<LoadingShell />}>
+                <LootModal />
+            </Suspense>
+        </AppErrorBoundary>
     );
-} else if (params.get("view") === "image-viewer") {
+} else if (initialView === "image-viewer") {
     root.render(
-        <ThemeProvider theme={darkTheme}>
-            <CssBaseline />
-            <ImageViewerModal />
-        </ThemeProvider>
+        <AppErrorBoundary>
+            <Suspense fallback={<LoadingShell />}>
+                <ImageViewerModal />
+            </Suspense>
+        </AppErrorBoundary>
     );
 } else {
     root.render(
-        <StrictMode>
-            <BrowserRouter>
-                <ExtensionMultiplexer />
-            </BrowserRouter>
-        </StrictMode>
+        <BrowserRouter>
+            <ExtensionMultiplexer />
+        </BrowserRouter>
     );
 }

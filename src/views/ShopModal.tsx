@@ -39,7 +39,7 @@ import {
     compressImageUnderLimit,
     pickShopScenarioSentence,
     ACTIVE_SHOP_STORAGE_KEY
-} from "../components/StoryManager/ShopTab";
+} from "../components/StoryManager/storyUtils";
 import { ImageCropper, CroppedImage, DEFAULT_IMAGE_CROP, LightboxOverlay } from "../components/StoryManager/ImageCropper";
 import { StorySelect, StorySelectOption } from "../components/StoryManager/StoryDropdown";
 import {
@@ -47,7 +47,7 @@ import {
     ItemRichTextEditor,
     stripRichTextFormatting
 } from "../components/StoryManager/ItemRichText";
-import { downloadFileFromString } from "../utils";
+import { downloadFileFromString, playClickSound, playUiSound } from "../utils";
 
 const SHOP_EVENT_CHANNEL = "com.yourname.character-sheet-extension/shop-events";
 const META_ID = "com.yourname.character-sheet-extension/metadata";
@@ -112,32 +112,12 @@ const BUYBACK_OPTIONS: StorySelectOption[] = [
     { value: "1", label: "收購 x1.0" }
 ];
 
-function playClickSound() {
-    try {
-        const audio = new Audio("/click.mp3");
-        audio.volume = 0.15;
-        audio.play().catch(() => {});
-    } catch (e) {}
-}
-
 function playItemInspectSound() {
-    try {
-        const audio = new Audio("/quest_check.mp3");
-        audio.volume = 0.3;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound("/quest_check.mp3", 0.3, 120);
 }
 
-let lastTradeSoundTime = 0;
 function playTradeSound(isSell = false) {
-    const now = Date.now();
-    if (now - lastTradeSoundTime < 250) return;
-    lastTradeSoundTime = now;
-    try {
-        const audio = new Audio(isSell ? "/coin drop.mp3" : "/trade_success.mp3");
-        audio.volume = 0.35;
-        audio.play().catch(() => {});
-    } catch (e) {}
+    playUiSound(isSell ? "/coin drop.mp3" : "/trade_success.mp3", 0.35, 250);
 }
 
 // Pick a shopkeeper dialogue line for the requested mood, avoiding immediate repetition

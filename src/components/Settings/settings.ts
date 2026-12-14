@@ -8,7 +8,8 @@ export const LOCAL_STORAGE_KEYS = {
     GRID_SCALING_FACTOR: "grid-scaling-factor",
     KEEP_SELECTED_TARGETS: "keep-selected-targets",
     DEFAULT_CASTER: "default-caster",
-    ANIMATION_UPDATE_RATE: "animation-update-rate"
+    ANIMATION_UPDATE_RATE: "animation-update-rate",
+    LIGHTWEIGHT_TARGET_MARKER: "lightweight-target-marker"
 };
 
 export const GLOBAL_STORAGE_KEYS = {
@@ -24,6 +25,7 @@ export const DEFAULT_VALUES: Record<string, any> = {
     [LOCAL_STORAGE_KEYS.KEEP_SELECTED_TARGETS]: false,
     [LOCAL_STORAGE_KEYS.DEFAULT_CASTER]: [],
     [LOCAL_STORAGE_KEYS.ANIMATION_UPDATE_RATE]: 30,
+    [LOCAL_STORAGE_KEYS.LIGHTWEIGHT_TARGET_MARKER]: false,
     [GLOBAL_STORAGE_KEYS.PLAYERS_CAN_CAST_SPELLS]: true,
     [GLOBAL_STORAGE_KEYS.SUMMONED_ENTITIES_RULE]: "caster"
 };

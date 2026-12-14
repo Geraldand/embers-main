@@ -27,6 +27,8 @@ import {
     hasActiveMotion
 } from "./advancedRuntime";
 import { clearAudioPreloadCache, safeJsonParse } from "../utils";
+import { resolveSpellThumbnailUrl } from "./thumbnailUtils";
+export { resolveSpellThumbnailUrl };
 
 const EXTERNAL_ASSETS_KEY = `${APP_KEY}/workshop-external-assets`;
 const EXTERNAL_SOUNDS_KEY = `${APP_KEY}/workshop-external-sounds`;
@@ -636,25 +638,6 @@ export function addManualExternalSound(name: string, url: string): ExternalSound
     saveExternalSounds(next);
     clearAudioPreloadCache(trimmedUrl);
     return next;
-}
-
-export function resolveSpellThumbnailUrl(
-    thumbnail?: string,
-    blueprints?: EffectBlueprint[]
-): string | null {
-    if (thumbnail) {
-        if (/^https?:\/\//i.test(thumbnail) || thumbnail.startsWith("data:")) {
-            return thumbnail;
-        }
-        return `${ASSET_LOCATION}/${thumbnail}`;
-    }
-    if (Array.isArray(blueprints)) {
-        const customImg = blueprints.find(
-            bp => bp.customAsset?.url && bp.customAsset.mime !== "video/webm"
-        );
-        if (customImg?.customAsset?.url) return customImg.customAsset.url;
-    }
-    return null;
 }
 
 export interface ThumbnailOption {

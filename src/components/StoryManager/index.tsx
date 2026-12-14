@@ -1,16 +1,25 @@
 // src/components/StoryManager/index.tsx
-import { useState, useRef, ReactNode, useEffect } from "react";
-import QuestTab from "./QuestTab";
-import ShopTab from "./ShopTab";
-import LootTab from "./LootTab";
-import LegacyTab from "./LegacyTab";
+import { lazy, Suspense, useState, useRef, ReactNode, useEffect } from "react";
 import { FaDownload, FaUpload, FaBook } from "react-icons/fa6";
 import { useStoryData } from "./store";
-import { downloadFileFromString, loadJSONFile } from "../../utils";
+import { downloadFileFromString, loadJSONFile, playClickSound } from "../../utils";
+
+const QuestTab = lazy(() => import("./QuestTab"));
+const ShopTab = lazy(() => import("./ShopTab"));
+const LootTab = lazy(() => import("./LootTab"));
+const LegacyTab = lazy(() => import("./LegacyTab"));
 
 const SUB_TABS = ["故事", "商店", "戰利品", "遺留物"];
 
-export default function StoryManager({ openRecap, renderLeftToggle }: { openRecap?: () => void, renderLeftToggle?: ReactNode }) {
+function StoryTabFallback() {
+    return (
+        <div className="flex items-center justify-center py-12">
+            <div className="w-5 h-5 rounded-full border-2 border-panel-active border-t-transparent animate-spin" />
+        </div>
+    );
+}
+
+export default function StoryManager({ openRecap, renderLeftToggle }: { openRecap?: () => void; renderLeftToggle?: ReactNode }) {
     const [activeTab, setActiveTab] = useState(0);
     const { isGM, getFullData, importData, unread, clearUnread } = useStoryData();
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -22,19 +31,16 @@ export default function StoryManager({ openRecap, renderLeftToggle }: { openReca
         }
     }, [unread, activeTab, clearUnread]);
 
-    function playClickSound() {
-        try { const audio = new Audio('/click.mp3'); audio.volume = 0.15; audio.play().catch(() => { }); } catch (e) { }
-    }
     const handleExport = () => {
         playClickSound();
         const data = getFullData();
         const jsonString = JSON.stringify(data, null, 2);
-        const dateStr = new Date().toISOString().split('T')[0];
+        const dateStr = new Date().toISOString().split("T")[0];
         downloadFileFromString(jsonString, `campaign-backup-${dateStr}.json`);
     };
 
     const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-        loadJSONFile(e, (json) => {
+        loadJSONFile(e, json => {
             const targetStory =
                 json && typeof json === "object" && json.storyData ? json.storyData : json;
             if (confirm("警告：匯入將會覆蓋當前所有的故事、商店與戰利品紀錄。確定要繼續嗎？")) {
@@ -55,7 +61,7 @@ export default function StoryManager({ openRecap, renderLeftToggle }: { openReca
 
             <div className="flex w-full items-center mb-3 shrink-0">
                 {renderLeftToggle}
-                
+
                 <div className="flex flex-1 bg-panel-inactive p-1 rounded-lg shadow-sm">
                     {SUB_TABS.map((tab, idx) => {
                         const isActive = activeTab === idx;
@@ -76,29 +82,61 @@ export default function StoryManager({ openRecap, renderLeftToggle }: { openReca
                         );
                     })}
                 </div>
-                
+
                 {isGM ? (
                     <div className="flex items-center gap-0.5 ml-1.5 bg-panel-inactive p-1 rounded-lg shadow-sm shrink-0">
-                        <button onClick={() => fileInputRef.current?.click()} title="匯入紀錄" className="w-7 h-7 rounded text-gray-400 hover:text-panel-active hover:bg-black/20 transition-colors outline-none flex items-center justify-center"><FaUpload className="w-3.5 h-3.5" /></button>
-                        <button onClick={handleExport} title="匯出紀錄" className="w-7 h-7 rounded text-gray-400 hover:text-panel-active hover:bg-black/20 transition-colors outline-none flex items-center justify-center"><FaDownload className="w-3.5 h-3.5" /></button>
+                        <button
+                            onClick={() => fileInputRef.current?.click()}
+                            title="匯入紀錄"
+                            className="w-7 h-7 rounded text-gray-400 hover:text-panel-active hover:bg-black/20 transition-colors outline-none flex items-center justify-center"
+                        >
+                            <FaUpload className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                            onClick={handleExport}
+                            title="匯出紀錄"
+                            className="w-7 h-7 rounded text-gray-400 hover:text-panel-active hover:bg-black/20 transition-colors outline-none flex items-center justify-center"
+                        >
+                            <FaDownload className="w-3.5 h-3.5" />
+                        </button>
                         {openRecap && (
-                            <button onClick={() => { playClickSound(); openRecap(); }} title="歷史前情提要" className="w-7 h-7 rounded text-gray-400 hover:text-white hover:bg-black/20 transition-colors outline-none flex items-center justify-center"><FaBook className="w-3.5 h-3.5" /></button>
+                            <button
+                                onClick={() => {
+                                    playClickSound();
+                                    openRecap();
+                                }}
+                                title="歷史前情提要"
+                                className="w-7 h-7 rounded text-gray-400 hover:text-white hover:bg-black/20 transition-colors outline-none flex items-center justify-center"
+                            >
+                                <FaBook className="w-3.5 h-3.5" />
+                            </button>
                         )}
                     </div>
                 ) : (
                     openRecap && (
                         <div className="flex items-center ml-1.5 bg-panel-inactive p-1 rounded-lg shadow-sm shrink-0">
-                            <button onClick={() => { playClickSound(); openRecap(); }} title="歷史前情提要" className="w-7 h-7 rounded text-gray-400 hover:text-white transition-colors outline-none flex items-center justify-center"><FaBook className="w-3.5 h-3.5" /></button>
+                            <button
+                                onClick={() => {
+                                    playClickSound();
+                                    openRecap();
+                                }}
+                                title="歷史前情提要"
+                                className="w-7 h-7 rounded text-gray-400 hover:text-white transition-colors outline-none flex items-center justify-center"
+                            >
+                                <FaBook className="w-3.5 h-3.5" />
+                            </button>
                         </div>
                     )
                 )}
             </div>
 
             <div className="flex-1 overflow-y-auto no-scrollbar scroll-smooth relative px-1">
-                {activeTab === 0 && <QuestTab />}
-                {activeTab === 1 && <ShopTab />}
-                {activeTab === 2 && <LootTab />}
-                {activeTab === 3 && <LegacyTab />}
+                <Suspense fallback={<StoryTabFallback />}>
+                    {activeTab === 0 && <QuestTab />}
+                    {activeTab === 1 && <ShopTab />}
+                    {activeTab === 2 && <LootTab />}
+                    {activeTab === 3 && <LegacyTab />}
+                </Suspense>
             </div>
         </div>
     );

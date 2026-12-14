@@ -12,7 +12,7 @@ export function setupContextMenu(playerRole: "GM" | "PLAYER") {
 
     const id = `${APP_KEY}/context-menu`;
 
-    getGlobalSettingsValue(GLOBAL_STORAGE_KEYS.PLAYERS_CAN_CAST_SPELLS).then(canCastSpells => {
+    getGlobalSettingsValue(GLOBAL_STORAGE_KEYS.PLAYERS_CAN_CAST_SPELLS).then(() => {
         OBR.contextMenu.create({
             id,
             icons: [
@@ -31,14 +31,21 @@ export function setupContextMenu(playerRole: "GM" | "PLAYER") {
                 const key = `${APP_KEY}/selected-spell`;
 
                 OBR.player.getMetadata().then(metadata => {
+                    const spellId = metadata?.[key];
+                    if (typeof spellId !== "string" || !spellId) return;
+                    const castId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
                     if (selectedItems.length == 1) {
                         OBR.broadcast.sendMessage(
                             MESSAGE_CHANNEL,
                             {
+                                castId,
                                 instructions: [{
-                                    id: metadata?.[key],
+                                    type: "effect",
+                                    id: spellId,
                                     effectProperties: {
-                                        position: selectedItems[0].position
+                                        source: selectedItems[0].position,
+                                        size: 3
                                     }
                                 }]
                             },
@@ -51,9 +58,11 @@ export function setupContextMenu(playerRole: "GM" | "PLAYER") {
                         OBR.broadcast.sendMessage(
                             MESSAGE_CHANNEL,
                             {
+                                castId,
                                 instructions: [
                                     {
-                                        id: metadata?.[key],
+                                        type: "effect",
+                                        id: spellId,
                                         effectProperties: {
                                             copies: 1,
                                             source: sourceItem.position,

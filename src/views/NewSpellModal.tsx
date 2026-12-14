@@ -93,7 +93,7 @@ import {
 import { InspectorTab, WorkshopInspector } from "./WorkshopControls";
 import { playClickSound, prepareSpellSound, safeJsonParse } from "../utils";
 
-export const newSpellModalID = `${APP_KEY}/new-spell`;
+export const newSpellModalID = constants.NEW_SPELL_MODAL_ID;
 
 const REPLICATE_OPTIONS: StorySelectOption[] = [
     { value: "first_to_all", label: "起點連發至各目標" },

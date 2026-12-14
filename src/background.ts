@@ -1,25 +1,31 @@
 // src/background.ts
-import OBR, { Item } from "@owlbear-rodeo/sdk";
-import LZString from "lz-string";
-import { setupDefaultCasterMenuOption, setupEffectsTool } from "./effectsTool";
+import OBR, { Image, Item, Vector2 } from "@owlbear-rodeo/sdk";
+import { prewarmSelectedSpellInBackground, setupDefaultCasterMenuOption, setupEffectsTool } from "./effectsTool";
 import { sendSpellsUpdate, setupGMLocalSpells, setupPlayerLocalSpells } from "./effects/localSpells";
 import { constants } from "./constants";
 import { setupMessageListener } from "./effects/messageListener";
 import { setupTheaterBridge } from "./effects/theaterBridge";
 import spellsRecord from "./assets/spells_record.json";
-import { APP_KEY, ASSET_LOCATION } from "./config";
+import { APP_KEY } from "./config";
 import {
     PREWARM_CHANNEL,
     PrewarmBroadcastPayload,
     broadcastPrewarmAssets,
     cleanupActiveLocalEffects,
+    effectMetadataKey,
     getEffect,
-    prefetchAssets
+    getEffectURL,
+    getVariantName,
+    prewarmCanvasVideos,
+    spellMetadataKey
 } from "./effects/effects";
+import { getProjectilePose } from "./effects/projectile";
 import { resolveSimpleValue } from "./effects/blueprint";
 import { getSpell } from "./effects/spells";
 import { Variables } from "./types/blueprint";
 import { preloadSound, safeJsonParse } from "./utils";
+import { storyStore } from "./components/StoryManager/store";
+import { log_error } from "./logging";
 
 interface SpellPreloadTask {
     spellId: string;
@@ -52,10 +58,10 @@ function buildSpellVariables(spell: any, spellId: string, customParams?: Record<
     return variables;
 }
 
-function collectBlueprintAssets(
+// Collect ONLY lightweight audio tracks for passive background preload (never flood canvas with 40+ WebM dummies)
+function collectBlueprintSounds(
     blueprints: any[] | undefined,
     variables: Variables,
-    videoUrls: Set<string>,
     soundUrls: Set<string>
 ) {
     if (!Array.isArray(blueprints)) return;
@@ -86,27 +92,12 @@ function collectBlueprintAssets(
                 }
             }
         }
-        if (bp.customAsset?.url && typeof bp.customAsset.url === "string") {
-            videoUrls.add(bp.customAsset.url);
-        } else if (bp.id !== undefined) {
-            const idRes = resolveSimpleValue<string>(bp.id, "ID", "string", variables);
-            if (!idRes.error && idRes.value && idRes.value !== "none") {
-                const effect = getEffect(idRes.value);
-                if (effect && effect.basename && effect.variants) {
-                    for (const variant of Object.values(effect.variants)) {
-                        for (const name of variant.name) {
-                            videoUrls.add(`${ASSET_LOCATION}/${effect.basename}_${name}.webm`);
-                        }
-                    }
-                }
-            }
-        }
 
         if (Array.isArray(bp.blueprints)) {
-            collectBlueprintAssets(bp.blueprints, variables, videoUrls, soundUrls);
+            collectBlueprintSounds(bp.blueprints, variables, soundUrls);
         }
         if (Array.isArray(bp.instructions)) {
-            collectBlueprintAssets(bp.instructions, variables, videoUrls, soundUrls);
+            collectBlueprintSounds(bp.instructions, variables, soundUrls);
         }
     }
 }
@@ -157,7 +148,6 @@ async function preloadSpellTasks(
     customSpells: Record<string, any> = {},
     options?: { broadcastRemote?: boolean; forceBroadcast?: boolean }
 ) {
-    const videoUrls = new Set<string>();
     const soundUrls = new Set<string>();
 
     for (const task of tasks) {
@@ -169,29 +159,18 @@ async function preloadSpellTasks(
         if (!spell) continue;
 
         preloadedTaskKeys.add(taskKey);
-        if (spell.thumbnail) {
-            const thumbUrl = /^https?:\/\//i.test(spell.thumbnail)
-                ? spell.thumbnail
-                : `${ASSET_LOCATION}/${spell.thumbnail}`;
-            videoUrls.add(thumbUrl);
-        }
-
         const variables = buildSpellVariables(spell, task.spellId, task.params);
-        collectBlueprintAssets(spell.blueprints, variables, videoUrls, soundUrls);
-        collectBlueprintAssets(spell.onDestroyBlueprints, variables, videoUrls, soundUrls);
+        collectBlueprintSounds(spell.blueprints, variables, soundUrls);
+        collectBlueprintSounds(spell.onDestroyBlueprints, variables, soundUrls);
     }
 
-    const videoList = Array.from(videoUrls);
     const soundList = Array.from(soundUrls);
-
-    if (isGM && options?.broadcastRemote && (videoList.length > 0 || soundList.length > 0)) {
-        broadcastPrewarmAssets(videoList, soundList, "background", Boolean(options.forceBroadcast)).catch(() => {});
+    if (isGM && options?.broadcastRemote && soundList.length > 0) {
+        broadcastPrewarmAssets([], soundList, "background", Boolean(options.forceBroadcast)).catch(() => {});
     }
 
-    await Promise.all(soundList.map(sound => preloadSound(sound, true).catch(() => {})));
-
-    if (videoList.length > 0) {
-        prefetchAssets(videoList, true).catch(() => {});
+    if (soundList.length > 0) {
+        await Promise.all(soundList.map(sound => preloadSound(sound, true).catch(() => {})));
     }
 }
 
@@ -275,6 +254,153 @@ function setupLocalSpells(role: "GM" | "PLAYER") {
     return null;
 }
 
+// O(N) background tracker for persistent tethered beam/wall effects (replaces O(N^2) MovementHandler inside popover)
+function setupTetheredMovementTracker(isGM: boolean): () => void {
+    if (!isGM) return () => {};
+
+    let dpi = 150;
+    const trackedPositions = new Map<string, { pos: Vector2; effectIds: string[] }>();
+
+    OBR.scene.grid.getDpi().then(d => {
+        if (d > 0) dpi = d;
+    });
+    const unsubGrid = OBR.scene.grid.onChange(grid => {
+        if (grid.dpi > 0) dpi = grid.dpi;
+    });
+
+    const unsubItems = OBR.scene.items.onChange(items => {
+        const itemById = new Map<string, Item>();
+        for (const item of items) {
+            itemById.set(item.id, item);
+        }
+
+        const effectsToMove = new Set<string>();
+        for (const [trackedId, entry] of trackedPositions.entries()) {
+            const current = itemById.get(trackedId);
+            if (!current) continue;
+            if (current.position.x !== entry.pos.x || current.position.y !== entry.pos.y) {
+                for (const effId of entry.effectIds) effectsToMove.add(effId);
+            }
+        }
+
+        if (effectsToMove.size > 0) {
+            const updates: Array<{
+                effectItem: Image;
+                scale: number;
+                position: Vector2;
+                rotation: number;
+                url: string;
+                width: number;
+                height: number;
+                offset: Vector2;
+            }> = [];
+
+            for (const effId of effectsToMove) {
+                const effectItem = itemById.get(effId) as Image | undefined;
+                if (!effectItem) continue;
+                const effectId = effectItem.metadata?.[effectMetadataKey] as string | undefined;
+                const spellInfo = effectItem.metadata?.[spellMetadataKey] as
+                    | { sourceId?: string; destinationId?: string }
+                    | undefined;
+                if (!effectId || !spellInfo?.sourceId || !spellInfo?.destinationId) continue;
+
+                const source = itemById.get(spellInfo.sourceId);
+                const destination = itemById.get(spellInfo.destinationId);
+                if (!source || !destination) continue;
+
+                const effect = getEffect(effectId);
+                if (!effect) continue;
+
+                const { position, rotation, distance } = getProjectilePose(
+                    source.position,
+                    destination.position,
+                    dpi
+                );
+                const variantName = getVariantName(effectId, distance * effect.dpi);
+                const variantSize = variantName ? parseInt(variantName) : undefined;
+                if (!variantName || !variantSize) continue;
+                const effectURL = getEffectURL(effectId, variantName);
+                if (!effectURL) continue;
+
+                const scale = distance / (variantSize / effect.dpi);
+                if (
+                    effectItem.position.x === position.x &&
+                    effectItem.position.y === position.y &&
+                    effectItem.rotation === rotation &&
+                    effectItem.scale.x === scale &&
+                    effectItem.scale.y === scale
+                ) {
+                    continue;
+                }
+
+                const vSize = effect.variants[variantName].size;
+                updates.push({
+                    effectItem,
+                    scale,
+                    position,
+                    rotation,
+                    url: effectURL,
+                    width: vSize[0],
+                    height: vSize[1],
+                    offset: { x: vSize[1] * 0.5, y: vSize[1] * 0.5 }
+                });
+            }
+
+            if (updates.length > 0) {
+                const updateMap = new Map(updates.map(u => [u.effectItem.id, u]));
+                OBR.scene.items
+                    .updateItems<Image>(
+                        updates.map(u => u.effectItem.id),
+                        drafts => {
+                            for (const draft of drafts) {
+                                const u = updateMap.get(draft.id);
+                                if (!u) continue;
+                                draft.scale = { x: u.scale, y: u.scale };
+                                draft.position = u.position;
+                                draft.rotation = u.rotation;
+                                draft.image.url = u.url;
+                                draft.image.width = u.width;
+                                draft.image.height = u.height;
+                                draft.grid.offset = u.offset;
+                            }
+                        }
+                    )
+                    .catch(e => log_error("Error updating tethered spell effect:", e));
+            }
+        }
+
+        // Rebuild tracked tether index in O(N) using itemById Map
+        trackedPositions.clear();
+        for (const item of items) {
+            const spellInfo = item.metadata?.[spellMetadataKey] as
+                | { sourceId?: string; destinationId?: string }
+                | undefined;
+            if (!spellInfo) continue;
+
+            for (const endId of [spellInfo.sourceId, spellInfo.destinationId]) {
+                if (!endId) continue;
+                const target = itemById.get(endId);
+                if (!target) continue;
+                const existing = trackedPositions.get(endId);
+                if (existing) {
+                    existing.effectIds.push(item.id);
+                } else {
+                    trackedPositions.set(endId, {
+                        pos: target.position,
+                        effectIds: [item.id]
+                    });
+                }
+            }
+        }
+    });
+
+    return () => {
+        unsubGrid();
+        unsubItems();
+        trackedPositions.clear();
+    };
+}
+
 function setupScene() {
     setupDefaultCasterMenuOption();
 
@@ -285,6 +411,7 @@ function setupScene() {
     let lastId: string | null = null;
     let unsubscribeTool: (() => void) | null = null;
     let unsubscribeLocalSpells: (() => void) | null = null;
+    let unsubscribeMovement: (() => void) | null = null;
     let preloadTimeoutId: number | undefined;
     let storageSyncTimeoutId: number | undefined;
     let partyJoinTimeoutId: number | undefined;
@@ -383,12 +510,17 @@ function setupScene() {
             unsubscribeLocalSpells();
             unsubscribeLocalSpells = null;
         }
+        if (unsubscribeMovement) {
+            unsubscribeMovement();
+            unsubscribeMovement = null;
+        }
 
         currentRole = role;
         lastRole = role;
         lastId = id;
         unsubscribeTool = setupEffectsTool(role, id) ?? null;
         unsubscribeLocalSpells = setupLocalSpells(role);
+        unsubscribeMovement = setupTetheredMovementTracker(role === "GM");
 
         if (role === "GM") {
             syncSpellListMetadataForGM();
@@ -493,14 +625,15 @@ function setupScene() {
         unsubscribePlayer();
         unsubscribeTool?.();
         unsubscribeLocalSpells?.();
+        unsubscribeMovement?.();
         unsubscribeItems();
         cleanupActiveLocalEffects();
     };
 }
 
 let unsubscribeMessageListener: (() => void) | null = null;
+let unsubscribeTheaterBridge: (() => void) | null = null;
 let unsubscribePrewarmListener: (() => void) | null = null;
-let unsubscribeStorySync: (() => void) | null = null;
 let unsubscribeReadyChange: (() => void) | null = null;
 let activeSceneTeardown: (() => void) | null = null;
 
@@ -523,58 +656,37 @@ function setup() {
         unsubscribeMessageListener();
     }
     unsubscribeMessageListener = setupMessageListener() as unknown as () => void;
-    setupTheaterBridge();
 
-    // Receive room-wide and aiming-time asset prewarm notifications on all clients
+    if (unsubscribeTheaterBridge) {
+        unsubscribeTheaterBridge();
+    }
+    unsubscribeTheaterBridge = setupTheaterBridge();
+
+    // Initialize authoritative background StoryManager sync (handles REQUEST_SYNC, shop/loot txs, and chunked FORCE_OPEN_LEGACY)
+    storyStore.init({ roleMode: "background" }).catch(err => {
+        console.warn("[Embers Background] StoryStore background init failed:", err);
+    });
+
+    // Receive targeted aiming-time asset prewarm notifications on remote clients
     if (unsubscribePrewarmListener) {
         unsubscribePrewarmListener();
     }
     unsubscribePrewarmListener = OBR.broadcast.onMessage(PREWARM_CHANNEL, msg => {
-        const data = msg.data as PrewarmBroadcastPayload | undefined;
-        if (!data) return;
-        const isBackground = data.priority !== "high";
-        if (Array.isArray(data.videos) && data.videos.length > 0) {
-            prefetchAssets(data.videos, isBackground).catch(() => {});
+        const raw = msg.data as (PrewarmBroadcastPayload & { type?: string; spellName?: string }) | undefined;
+        if (!raw) return;
+        if (raw.type === "PREWARM_SELECTED_SPELL" && typeof raw.spellName === "string") {
+            prewarmSelectedSpellInBackground(raw.spellName);
+            return;
         }
-        if (Array.isArray(data.sounds) && data.sounds.length > 0) {
-            for (const s of data.sounds) {
-                preloadSound(s, isBackground).catch(() => {});
+        const isHigh = raw.priority === "high";
+        if (Array.isArray(raw.sounds) && raw.sounds.length > 0) {
+            for (const s of raw.sounds) {
+                preloadSound(s, !isHigh).catch(() => {});
             }
         }
-    });
-
-    if (unsubscribeStorySync) {
-        unsubscribeStorySync();
-    }
-    unsubscribeStorySync = OBR.broadcast.onMessage("eu.armindo.embers/story-sync", async msg => {
-        let payload = msg.data as any;
-
-        if (typeof payload === "string") {
-            try {
-                payload = JSON.parse(LZString.decompressFromUTF16(payload));
-            } catch (e) {
-                console.warn("Failed to decompress broadcast message", e);
-                return;
-            }
-        }
-
-        if (payload?.type === "FORCE_OPEN_LEGACY") {
-            const [role, myId] = await Promise.all([OBR.player.getRole(), OBR.player.getId()]);
-            if (role === "GM") return;
-
-            const targets = payload.targets || ["ALL"];
-            if (targets.includes("ALL") || targets.includes(myId)) {
-                localStorage.setItem(
-                    "eu.armindo.embers/current-broadcast-legacy",
-                    JSON.stringify(payload.legacy)
-                );
-                OBR.modal.open({
-                    id: "eu.armindo.embers/legacy-reader",
-                    url: "/?view=legacy-reader",
-                    width: 500,
-                    height: 650
-                });
-            }
+        // Only warm videos on canvas for high-priority aimed spell casts (max 2 videos, never background floods)
+        if (isHigh && Array.isArray(raw.videos) && raw.videos.length > 0) {
+            prewarmCanvasVideos(raw.videos.slice(0, 2), "high").catch(() => {});
         }
     });
 
